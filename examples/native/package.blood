@@ -1,0 +1,13 @@
+/// `native`: the playable window demo. Draws the engine world with Blood's `ui`
+/// canvas (GPU) and drives it with a fixed-step game loop.
+/// Run it with `blood run native.main` (needs the `ui` system libraries, see README).
+Package {
+    name: "native"
+    version: "0.1.0"
+    entry: "native.main"
+    deps: [
+        Dep { name: "engine" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}

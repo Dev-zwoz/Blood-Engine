@@ -1,0 +1,28 @@
+namespace headless
+
+test "256 scripted steps land on exact positions" {
+    let sim = Sim.new()
+    for _ in 0..256u64 {
+        sim.step()
+    }
+    let fin = sim.positions()
+    // Player: right 4s then down 4s at 128 u/s, clamped into the 320x240 field.
+    assert fin.0.x == 308.0 && fin.0.y == 228.0
+    // Balls: pure velocity + wall bounces at dt = 1/16 (all values exact in f32).
+    assert fin.1.x == 154.0 && fin.1.y == 214.0
+    assert fin.2.x == 104.0 && fin.2.y == 206.0
+}
+
+test "player stops when the script releases the keys" {
+    let sim = Sim.new()
+    for _ in 0..128u64 {
+        sim.step()
+    }
+    let mid = sim.positions()
+    assert mid.0.x == 308.0 && mid.0.y == 228.0
+    for _ in 0..64u64 {
+        sim.step()
+    }
+    let late = sim.positions()
+    assert late.0.x == 308.0 && late.0.y == 228.0
+}

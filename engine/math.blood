@@ -1,0 +1,148 @@
+/// 2D math for Blood Engine: vectors, rectangles and colors.
+///
+/// Everything uses `f32` in screen-style coordinates (`+x` right, `+y` down, units are
+/// "pixels" unless a game decides otherwise). All functions are pure and allocation-free,
+/// so the same code path runs in tests, headless simulations and the native renderer.
+namespace engine.math
+
+/// A 2D vector or point.
+@derive(Copy, Eq)
+pub struct Vec2 {
+    pub x: f32
+    pub y: f32
+}
+
+/// The zero vector.
+pub fn Vec2.zero() -> Vec2 { Vec2 { x: 0.0, y: 0.0 } }
+
+/// `(1, 1)` — handy as a default scale.
+pub fn Vec2.one() -> Vec2 { Vec2 { x: 1.0, y: 1.0 } }
+
+/// Component-wise sum `a + b`.
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+
+/// Component-wise difference `a - b`.
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x - b.x, y: a.y - b.y } }
+
+/// Scales both components by `k`.
+pub fn Vec2.scale(a: Vec2, k: f32) -> Vec2 { Vec2 { x: a.x * k, y: a.y * k } }
+
+/// Negates both components.
+pub fn Vec2.neg(a: Vec2) -> Vec2 { Vec2 { x: -a.x, y: -a.y } }
+
+/// Dot product.
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }
+
+/// Squared length (cheaper than `len` when you only compare distances).
+pub fn Vec2.len_sq(a: Vec2) -> f32 { a.dot(a) }
+
+/// Euclidean length.
+pub fn Vec2.len(a: Vec2) -> f32 { std.f32.sqrt(a.len_sq()) }
+
+/// Unit-length version of `a`; the zero vector stays zero (never NaN).
+pub fn Vec2.normalized(a: Vec2) -> Vec2 {
+    let l = a.len()
+    if l > 0.0 { a.scale(1.0 / l) } else { Vec2 { x: 0.0, y: 0.0 } }
+}
+
+/// Rotates `a` by 90 degrees: `(x, y) -> (-y, x)`.
+pub fn Vec2.perp(a: Vec2) -> Vec2 { Vec2 { x: -a.y, y: a.x } }
+
+/// Rotates `a` by `rad` radians. With `+y` down this looks clockwise on screen.
+pub fn Vec2.rotate(a: Vec2, rad: f32) -> Vec2 {
+    let c: f32 = std.f32.cos(rad)
+    let s: f32 = std.f32.sin(rad)
+    Vec2 { x: a.x * c - a.y * s, y: a.x * s + a.y * c }
+}
+
+/// Linear interpolation between two scalars; `t` is not clamped.
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Clamps `v` into `lo..=hi`.
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// An axis-aligned rectangle. `w`/`h` are extents, so the covered span is
+/// `x..x + w` and `y..y + h`.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// Builds a rectangle from its minimum corner and extents.
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+/// Right edge (`x + w`).
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+
+/// Bottom edge (`y + h`).
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+
+/// Center point.
+pub fn Rect.center(r: Rect) -> Vec2 { Vec2 { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }
+
+/// True when `p` is inside the rectangle (edges: left/top inclusive, right/bottom exclusive).
+pub fn Rect.contains(r: Rect, p: Vec2) -> bool {
+    p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
+}
+
+/// True when the interiors overlap (merely touching edges does not count).
+pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// `w * h`.
+pub fn Rect.area(r: Rect) -> f32 { r.w * r.h }
+
+/// An sRGB color with straight (non-premultiplied) alpha. Channels are `0.0..=1.0` in
+/// ordinary sRGB encoding (what artists pick); backends convert as needed.
+@derive(Copy, Eq)
+pub struct Color {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32 = 1.0
+}
+
+/// Builds a color from `0..=255` bytes per channel.
+pub fn Color.rgb8(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color { r: r.to_f32() / 255.0, g: g.to_f32() / 255.0, b: b.to_f32() / 255.0, a: a.to_f32() / 255.0 }
+}
+
+/// Returns `c` with a different alpha.
+pub fn Color.with_alpha(c: Color, a: f32) -> Color { Color { a, ..c } }
+
+/// Clamps every channel into `0.0..=1.0`.
+pub fn Color.clamped(c: Color) -> Color {
+    Color {
+        r: clamp_f32(c.r, 0.0, 1.0)
+        g: clamp_f32(c.g, 0.0, 1.0)
+        b: clamp_f32(c.b, 0.0, 1.0)
+        a: clamp_f32(c.a, 0.0, 1.0)
+    }
+}
+
+/// Pure red `(1, 0, 0, 1)`.
+pub const RED: Color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
+
+/// Pure green `(0, 1, 0, 1)`.
+pub const GREEN: Color = Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }
+
+/// Pure blue `(0, 0, 1, 1)`.
+pub const BLUE: Color = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }
+
+/// White `(1, 1, 1, 1)`.
+pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
+/// Black `(0, 0, 0, 1)`.
+pub const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+/// Fully transparent black `(0, 0, 0, 0)` — draws nothing.
+pub const TRANSPARENT: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+/// Warm gold, a friendly default "coin" color.
+pub const GOLD: Color = Color { r: 1.0, g: 0.75, b: 0.25, a: 1.0 }

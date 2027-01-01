@@ -1,0 +1,96 @@
+namespace engine.render
+
+test "camera maps world to screen and back" {
+    let vp = engine.math.Vec2 { x: 800.0, y: 600.0 }
+    let cam = Camera { center: engine.math.Vec2 { x: 100.0, y: 50.0 }, zoom: 2.0 }
+    assert cam.world_to_screen(vp, engine.math.Vec2 { x: 100.0, y: 50.0 }) == engine.math.Vec2 { x: 400.0, y: 300.0 }
+    assert cam.world_to_screen(vp, engine.math.Vec2 { x: 110.0, y: 40.0 }) == engine.math.Vec2 { x: 420.0, y: 280.0 }
+    assert cam.screen_to_world(vp, engine.math.Vec2 { x: 420.0, y: 280.0 }) == engine.math.Vec2 { x: 110.0, y: 40.0 }
+    let flat = Camera { center: engine.math.Vec2 { x: 7.0, y: 8.0 }, zoom: 0.0 }
+    assert flat.screen_to_world(vp, engine.math.Vec2 { x: 1.0, y: 2.0 }) == engine.math.Vec2 { x: 7.0, y: 8.0 }
+}
+
+test "renderer records clear rect circle and line" {
+    let r = Renderer.new(800.0, 600.0)
+    r.begin(engine.math.BLACK)
+    assert r.len() == 1u64
+    match r.at(0u64) {
+        .Some(.Clear { color }) => assert color == engine.math.BLACK,
+        _ => assert false,
+    }
+    assert r.at(9u64) is .None
+    r.camera = Camera { center: engine.math.Vec2 { x: 0.0, y: 0.0 }, zoom: 2.0 }
+    r.rect(engine.math.Vec2 { x: 10.0, y: 20.0 }, engine.math.Vec2 { x: 30.0, y: 10.0 }, 0.5, engine.math.RED)
+    r.circle(engine.math.Vec2 { x: -5.0, y: 5.0 }, 4.0, engine.math.BLUE)
+    r.line(engine.math.Vec2.zero(), engine.math.Vec2 { x: 10.0, y: 0.0 }, 2.0, engine.math.WHITE)
+    assert r.len() == 4u64
+    match r.at(1u64) {
+        .Some(.Rect { center, size, rot, color }) => {
+            assert center == engine.math.Vec2 { x: 420.0, y: 340.0 }
+            assert size == engine.math.Vec2 { x: 60.0, y: 20.0 }
+            assert rot == 0.5
+            assert color == engine.math.RED
+        },
+        _ => assert false,
+    }
+    match r.at(2u64) {
+        .Some(.Circle { center, radius, color }) => {
+            assert center == engine.math.Vec2 { x: 390.0, y: 310.0 }
+            assert radius == 8.0
+            assert color == engine.math.BLUE
+        },
+        _ => assert false,
+    }
+    match r.at(3u64) {
+        .Some(.Line { from, to, width, color }) => {
+            assert from == engine.math.Vec2 { x: 400.0, y: 300.0 }
+            assert to.x == 420.0 && to.y == 300.0
+            assert width == 4.0
+            assert color == engine.math.WHITE
+        },
+        _ => assert false,
+    }
+    r.begin(engine.math.WHITE)
+    assert r.len() == 1u64
+}
+
+test "submit world records shaped entities only" {
+    let w = engine.world.World.new()
+    let a = w.spawn(
+        engine.world.Transform { pos: engine.math.Vec2 { x: 10.0, y: 20.0 }, rot: 0.25 },
+        engine.world.Velocity.constant(engine.math.Vec2.zero()),
+        .Some(engine.world.Shape.rect(30.0, 10.0, engine.math.RED)),
+    )
+    let b = w.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: -5.0, y: 5.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2.zero()),
+        .Some(engine.world.Shape.circle(20.0, engine.math.BLUE)),
+    )
+    let c = w.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: 0.0, y: 0.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2.zero()),
+        .None,
+    )
+    assert a == 1u64 && b == 2u64 && c == 3u64
+    let r = Renderer.new(800.0, 600.0)
+    r.begin(engine.math.BLACK)
+    submit_world(mut r, w)
+    assert r.len() == 3u64
+    match r.at(1u64) {
+        .Some(.Rect { center, size, rot, color }) => {
+            assert center == engine.math.Vec2 { x: 410.0, y: 320.0 }
+            assert size == engine.math.Vec2 { x: 30.0, y: 10.0 }
+            assert rot == 0.25
+            assert color == engine.math.RED
+        },
+        _ => assert false,
+    }
+    match r.at(2u64) {
+        .Some(.Circle { center, radius, color }) => {
+            assert center == engine.math.Vec2 { x: 395.0, y: 305.0 }
+            assert radius == 10.0
+            assert color == engine.math.BLUE
+        },
+        _ => assert false,
+    }
+}

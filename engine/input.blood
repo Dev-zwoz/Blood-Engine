@@ -1,0 +1,108 @@
+/// Engine-owned keyboard + pointer state.
+///
+/// Backends (native window, terminal, tests) translate host events into `press` /
+/// `release` / pointer calls. Game code then reads held keys with `is_down`, one-frame
+/// edges with `was_pressed` / `was_released`, and a ready-made movement vector with
+/// `axis`. Call `end_frame` once per update, after game logic has read the edges.
+namespace engine.input
+
+/// Keys the engine understands. `Char` carries a Unicode code point (as `u32`, the same
+/// shape Blood's `ui` library uses); in this first version every character key shares one
+/// slot, which suits menus/cheats — directional and action keys are exact.
+@derive(Copy, Eq)
+pub enum Key {
+    Left
+    Right
+    Up
+    Down
+    Space
+    Enter
+    Escape
+    Char { ch: u32 }
+}
+
+/// Number of key slots in `InputState` (one per `Key` variant).
+pub const KEY_COUNT: u64 = 8u64
+
+priv fn key_index(k: Key) -> u64 {
+    match k {
+        .Left => 0u64,
+        .Right => 1u64,
+        .Up => 2u64,
+        .Down => 3u64,
+        .Space => 4u64,
+        .Enter => 5u64,
+        .Escape => 6u64,
+        .Char { .. } => 7u64,
+    }
+}
+
+/// Held keys, per-frame press/release edges, and the latest pointer state.
+pub struct InputState {
+    /// Last known pointer position (backend pixels/points).
+    pub pointer: engine.math.Vec2 = engine.math.Vec2.zero()
+    /// Whether the primary pointer button is currently held.
+    pub pointer_down: bool = false
+    priv held: [bool; 8] = [false; 8]
+    priv pressed: [bool; 8] = [false; 8]
+    priv released: [bool; 8] = [false; 8]
+}
+
+/// A fresh state with nothing held.
+pub fn InputState.new() -> InputState { InputState {} }
+
+/// True while `k` is held down.
+pub fn InputState.is_down(s: InputState, k: Key) -> bool { s.held[key_index(k)] }
+
+/// True only on the frame `k` went down (clear with `end_frame`).
+pub fn InputState.was_pressed(s: InputState, k: Key) -> bool { s.pressed[key_index(k)] }
+
+/// True only on the frame `k` went up (clear with `end_frame`).
+pub fn InputState.was_released(s: InputState, k: Key) -> bool { s.released[key_index(k)] }
+
+/// Records a key going down. Repeats while held do not re-fire `was_pressed`.
+pub fn InputState.press(mut s: InputState, k: Key) {
+    let ix = key_index(k)
+    if !s.held[ix] { s.pressed[ix] = true }
+    s.held[ix] = true
+}
+
+/// Records a key going up.
+pub fn InputState.release(mut s: InputState, k: Key) {
+    let ix = key_index(k)
+    if s.held[ix] { s.released[ix] = true }
+    s.held[ix] = false
+}
+
+/// Clears the per-frame edges (`was_pressed` / `was_released`). Held keys stay held.
+/// Call once per update, after logic has read the edges.
+pub fn InputState.end_frame(mut s: InputState) {
+    for i in 0..8u64 {
+        s.pressed[i] = false
+        s.released[i] = false
+    }
+}
+
+/// Movement axes from the arrow keys: `x` is Right-minus-Left, `y` is Down-minus-Up,
+/// each component in `-1.0..=1.0` (opposing keys cancel).
+pub fn InputState.axis(s: InputState) -> engine.math.Vec2 {
+    let x: f32 = (if s.is_down(.Right) { 1.0 } else { 0.0 }) - (if s.is_down(.Left) { 1.0 } else { 0.0 })
+    let y: f32 = (if s.is_down(.Down) { 1.0 } else { 0.0 }) - (if s.is_down(.Up) { 1.0 } else { 0.0 })
+    engine.math.Vec2 { x, y }
+}
+
+/// Moves the tracked pointer position.
+pub fn InputState.move_pointer(mut s: InputState, p: engine.math.Vec2) {
+    s.pointer = p
+}
+
+/// Moves the pointer and presses its primary button.
+pub fn InputState.press_pointer(mut s: InputState, p: engine.math.Vec2) {
+    s.pointer = p
+    s.pointer_down = true
+}
+
+/// Releases the primary pointer button (position is kept).
+pub fn InputState.release_pointer(mut s: InputState) {
+    s.pointer_down = false
+}

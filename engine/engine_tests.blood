@@ -1,0 +1,29 @@
+namespace engine
+
+test "engine frame runs fixed motion steps" {
+    let e = Engine.with_step(320.0, 240.0, 0.0625)
+    let a = e.world.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: 0.0, y: 0.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2 { x: 16.0, y: 32.0 }),
+        .Some(engine.world.Shape.circle(10.0, engine.math.GOLD)),
+    )
+    assert e.frame(0.0625) == 1u64
+    let t1 = e.world.transform(a) ?? engine.world.Transform.at(engine.math.Vec2.zero())
+    assert t1.pos == engine.math.Vec2 { x: 1.0, y: 2.0 }
+    assert e.frame(0.1875) == 3u64
+    let t2 = e.world.transform(a) ?? engine.world.Transform.at(engine.math.Vec2.zero())
+    assert t2.pos == engine.math.Vec2 { x: 4.0, y: 8.0 }
+    assert e.frame(0.0) == 0u64
+}
+
+test "engine input edges survive frame until end_frame" {
+    let e = Engine.new(320.0, 240.0)
+    e.input.press(.Space)
+    assert e.input.was_pressed(.Space)
+    let steps = e.frame(0.001)
+    assert steps == 0u64
+    assert e.input.was_pressed(.Space)
+    e.input.end_frame()
+    assert !e.input.was_pressed(.Space)
+    assert e.input.is_down(.Space)
+}

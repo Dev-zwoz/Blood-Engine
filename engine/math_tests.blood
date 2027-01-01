@@ -1,0 +1,62 @@
+namespace engine.math
+
+test "vec2 arithmetic" {
+    let a = Vec2 { x: 3.0, y: 4.0 }
+    let b = Vec2 { x: 1.0, y: -2.0 }
+    assert Vec2.add(a, b) == Vec2 { x: 4.0, y: 2.0 }
+    assert Vec2.sub(a, b) == Vec2 { x: 2.0, y: 6.0 }
+    assert Vec2.scale(a, 2.0) == Vec2 { x: 6.0, y: 8.0 }
+    assert Vec2.neg(a) == Vec2 { x: -3.0, y: -4.0 }
+    assert Vec2.perp(a) == Vec2 { x: -4.0, y: 3.0 }
+    assert b.perp() == Vec2 { x: 2.0, y: 1.0 }
+}
+
+test "vec2 length dot and normalization" {
+    let a = Vec2 { x: 3.0, y: 4.0 }
+    assert a.len_sq() == 25.0
+    assert a.len() == 5.0
+    assert a.dot(Vec2 { x: 1.0, y: 2.0 }) == 11.0
+    assert a.normalized().len_sq() > 0.999 && a.normalized().len_sq() < 1.001
+    assert Vec2 { x: 0.0, y: 5.0 }.normalized() == Vec2 { x: 0.0, y: 1.0 }
+    assert Vec2.zero().normalized() == Vec2.zero()
+}
+
+test "vec2 rotate quarter turn" {
+    let r = Vec2 { x: 1.0, y: 0.0 }.rotate(1.5707963)
+    assert r.x.abs() < 0.0001 && (r.y - 1.0).abs() < 0.0001
+    assert Vec2 { x: 2.0, y: 3.0 }.rotate(0.0) == Vec2 { x: 2.0, y: 3.0 }
+}
+
+test "lerp and clamp" {
+    assert lerp_f32(0.0, 10.0, 0.5) == 5.0
+    assert lerp_f32(10.0, 20.0, 0.25) == 12.5
+    assert clamp_f32(5.0, 0.0, 10.0) == 5.0
+    assert clamp_f32(-3.0, 0.0, 10.0) == 0.0
+    assert clamp_f32(99.0, 0.0, 10.0) == 10.0
+}
+
+test "rect queries" {
+    let r = Rect.new(10.0, 20.0, 30.0, 40.0)
+    assert r.right() == 40.0
+    assert r.bottom() == 60.0
+    assert r.center() == Vec2 { x: 25.0, y: 40.0 }
+    assert r.area() == 1200.0
+    assert r.contains(Vec2 { x: 10.0, y: 20.0 })
+    assert r.contains(Vec2 { x: 39.0, y: 59.0 })
+    assert !r.contains(Vec2 { x: 40.0, y: 30.0 })
+    assert !r.contains(Vec2 { x: 9.0, y: 30.0 })
+    assert Rect.intersects(r, Rect.new(39.0, 0.0, 10.0, 100.0))
+    assert !Rect.intersects(r, Rect.new(40.0, 0.0, 10.0, 100.0))
+    assert !Rect.intersects(r, Rect.new(0.0, 0.0, 5.0, 5.0))
+}
+
+test "color helpers" {
+    let c = Color.rgb8(255u8, 128u8, 0u8, 255u8)
+    assert c.r == 1.0
+    assert c.g > 0.49 && c.g < 0.51
+    assert c.b == 0.0
+    assert c.a == 1.0
+    assert RED.with_alpha(0.5) == Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 }
+    assert Color { r: 2.0, g: -1.0, b: 0.5, a: 1.0 }.clamped() == Color { r: 1.0, g: 0.0, b: 0.5, a: 1.0 }
+    assert TRANSPARENT.a == 0.0
+}

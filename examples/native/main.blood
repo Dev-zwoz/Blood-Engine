@@ -1,0 +1,222 @@
+/// Blood Engine native-window demo: a player square you steer with the arrow keys
+/// (or WASD) while three balls bounce around the field, drawn through Blood's `ui`
+/// GPU canvas. Space pauses, R resets, Esc quits.
+///
+/// The loop below follows upstream's `ui.smoke` example: open a window, poll host
+/// inputs, step the simulation, rebuild the view, present. The engine side is the
+/// same pure-Blood code the headless demo and tests use — only the backend differs.
+namespace native
+
+/// Messages between the view (keys) and game logic.
+@derive(Eq, Show, Copy)
+pub enum Msg {
+    Left
+    Right
+    Up
+    Down
+    TogglePause
+    Reset
+    Quit
+}
+
+/// Window size in points.
+priv const VIEW_W: f32 = 800.0
+priv const VIEW_H: f32 = 600.0
+
+/// Canvas size inside the window padding.
+priv const FIELD_W: f32 = 776.0
+priv const FIELD_H: f32 = 500.0
+
+/// Fixed simulation step (about 60 steps per second).
+priv const DT: f32 = 0.016666668
+
+/// Playfield bounds in canvas coordinates.
+priv const BOUNDS: engine.math.Rect = engine.math.Rect { x: 0.0, y: 0.0, w: 776.0, h: 500.0 }
+
+/// How far one key press nudges the player, in units.
+priv const NUDGE: f32 = 16.0
+
+/// Demo state: the engine world plus the player id and UI bits.
+priv struct Game {
+    world: engine.world.World
+    player: u64
+    paused: bool = false
+    ticks: u64 = 0u64
+}
+
+/// Builds the demo scene: player square in the middle, three balls with different speeds.
+priv fn Game.new() -> Game {
+    let w = engine.world.World.new()
+    let player = w.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: 388.0, y: 250.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2 { x: 0.0, y: 0.0 }),
+        .Some(engine.world.Shape.rect(28.0, 28.0, engine.math.Color.rgb8(80u8, 210u8, 255u8, 255u8))),
+    )
+    let _ = w.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: 140.0, y: 110.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2 { x: 180.0, y: 120.0 }),
+        .Some(engine.world.Shape.circle(20.0, engine.math.Color.rgb8(232u8, 64u8, 64u8, 255u8))),
+    )
+    let _ = w.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: 640.0, y: 360.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2 { x: -150.0, y: 95.0 }),
+        .Some(engine.world.Shape.circle(16.0, engine.math.Color.rgb8(90u8, 140u8, 255u8, 255u8))),
+    )
+    let _ = w.spawn(
+        engine.world.Transform.at(engine.math.Vec2 { x: 388.0, y: 120.0 }),
+        engine.world.Velocity.constant(engine.math.Vec2 { x: 95.0, y: -165.0 }),
+        .Some(engine.world.Shape.circle(24.0, engine.math.GOLD)),
+    )
+    Game { world: w, player }
+}
+
+/// Converts an engine (sRGB) color to a `ui` color.
+priv fn to_ui(c: engine.math.Color) -> ui.Color {
+    ui.Color.srgb(channel(c.r), channel(c.g), channel(c.b), engine.math.clamp_f32(c.a, 0.0, 1.0))
+}
+
+priv fn channel(v: f32) -> u8 {
+    (engine.math.clamp_f32(v, 0.0, 1.0) * 255.0).to_u8()
+}
+
+/// One canvas corner of a transformed rect: local offset rotated, then moved to `t.pos`.
+priv fn corner(t: engine.world.Transform, lx: f32, ly: f32) -> ui.canvas.Pt {
+    let r = engine.math.Vec2.rotate(engine.math.Vec2 { x: lx, y: ly }, t.rot)
+    let p = engine.math.Vec2.add(t.pos, r)
+    ui.canvas.Pt.new(p.x, p.y)
+}
+
+/// Draws a filled rect shape (two triangles through its rotated corners).
+priv fn paint_rect(mut c: ui.canvas.Ctx, t: engine.world.Transform, sh: engine.world.Shape) {
+    let hw: f32 = sh.size.x * t.scale.x * 0.5
+    let hh: f32 = sh.size.y * t.scale.y * 0.5
+    let p0 = corner(t, -hw, -hh)
+    let p1 = corner(t, hw, -hh)
+    let p2 = corner(t, hw, hh)
+    let p3 = corner(t, -hw, hh)
+    let ink = to_ui(sh.color)
+    c.tri_solid(p0, p1, p2, ink, 0u32)
+    c.tri_solid(p0, p2, p3, ink, 0u32)
+}
+
+/// Draws a filled disc as a 12-triangle fan (canvas has stroked rings, no disc primitive).
+priv fn disc(mut c: ui.canvas.Ctx, center: engine.math.Vec2, radius: f32, ink: ui.Color) {
+    let ctr = ui.canvas.Pt.new(center.x, center.y)
+    for i in 0..12u64 {
+        let a0: f32 = i.to_f32() * 0.5235988
+        let a1: f32 = a0 + 0.5235988
+        let p0 = ui.canvas.Pt.new(center.x + std.f32.cos(a0) * radius, center.y + std.f32.sin(a0) * radius)
+        let p1 = ui.canvas.Pt.new(center.x + std.f32.cos(a1) * radius, center.y + std.f32.sin(a1) * radius)
+        c.tri_solid(ctr, p0, p1, ink, 0u32)
+    }
+}
+
+/// Paints the whole field: background, border, then every shaped entity.
+priv fn paint_game(s: Game, mut c: ui.canvas.Ctx) {
+    let bg = ui.Color.from_rgb(0x12141du32, 1.0)
+    c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(FIELD_W, 0.0), ui.canvas.Pt.new(0.0, FIELD_H), bg, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(FIELD_W, 0.0), ui.canvas.Pt.new(FIELD_W, FIELD_H), ui.canvas.Pt.new(0.0, FIELD_H), bg, 0u32)
+    let border = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(0x3a3f55u32, 1.0) }
+    c.line(ui.canvas.Pt.new(1.0, 1.0), ui.canvas.Pt.new(FIELD_W - 1.0, 1.0), border)
+    c.line(ui.canvas.Pt.new(FIELD_W - 1.0, 1.0), ui.canvas.Pt.new(FIELD_W - 1.0, FIELD_H - 1.0), border)
+    c.line(ui.canvas.Pt.new(FIELD_W - 1.0, FIELD_H - 1.0), ui.canvas.Pt.new(1.0, FIELD_H - 1.0), border)
+    c.line(ui.canvas.Pt.new(1.0, FIELD_H - 1.0), ui.canvas.Pt.new(1.0, 1.0), border)
+    for id in s.world.ids() {
+        if s.world.transform(id) is .Some(t) {
+            if s.world.shape(id) is .Some(sh) {
+                match sh.kind {
+                    .Rect => paint_rect(mut c, t, sh),
+                    .Circle => disc(mut c, t.pos, sh.size.x * 0.5, to_ui(sh.color)),
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_game(s: Game, mut v: ui.View<Msg>) {
+    let root_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x0d0f16u32, 1.0))
+        pad: ui.Insets.all(12.0)
+    })
+    let hud_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xe8eaf2u32, 1.0))
+    })
+    let state_word = if s.paused { "PAUSED" } else { "running" }
+    let hud = "tick ${s.ticks} ($state_word) - arrows/WASD move, space pause, R reset, Esc quit"
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root_style }) { mut v =>
+        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Left)
+        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Right)
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Up)
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Down)
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TogglePause)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods {}, Msg.Up)
+        v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods {}, Msg.Left)
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, Msg.Down)
+        v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods {}, Msg.Right)
+        v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods {}, Msg.Reset)
+        v.text("hud", hud, hud_style)
+        v.canvas("game", ui.Size { w: FIELD_W, h: FIELD_H }) { mut c, _ =>
+            paint_game(s, mut c)
+        }
+    }
+}
+
+/// Nudges the player by one key-press step, then keeps it inside the field.
+priv fn move_player(mut s: Game, delta: engine.math.Vec2) {
+    let pid = s.player
+    let _ = s.world.move_by(pid, delta)
+    engine.world.keep_in_bounds(mut s.world, BOUNDS)
+}
+
+priv fn on_game(mut s: Game, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Left => move_player(mut s, engine.math.Vec2 { x: -NUDGE, y: 0.0 }),
+        .Right => move_player(mut s, engine.math.Vec2 { x: NUDGE, y: 0.0 }),
+        .Up => move_player(mut s, engine.math.Vec2 { x: 0.0, y: -NUDGE }),
+        .Down => move_player(mut s, engine.math.Vec2 { x: 0.0, y: NUDGE }),
+        .TogglePause => { s.paused = !s.paused }
+        .Reset => { s = Game.new() }
+        .Quit => cmds.quit(),
+    }
+    cmds
+}
+
+/// Opens the window and runs the paced event loop: poll inputs, step physics,
+/// rebuild the view, present. Returns 0 on clean exit, 2 when the window cannot open.
+priv fn run() -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(VIEW_W, VIEW_H, "Blood Engine demo", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let game = Game.new()
+    let w = ui.Scene.open<Msg>(64, VIEW_W, VIEW_H)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText { advance: 8.5 }
+    // First frame up front so the field is visible even before the first input event.
+    let kind0 = w.step_with(game, mut sh, text, draw_game)
+    if !(kind0 is ui.engine.FrameKind.Idle) {
+        let _ = sh.present(mut w, kind0, w.wants_frame())
+    }
+    let open = true
+    while open {
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(12u64, mut into, mut w, mut game, text, draw_game, on_game)
+        }
+        if open {
+            if !game.paused {
+                engine.world.step_motion(mut game.world, DT)
+                engine.world.bounce_in_bounds(mut game.world, BOUNDS)
+            }
+            game.ticks += 1
+            let kind = w.step_with(game, mut sh, text, draw_game)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+        }
+    }
+    0u8
+}
+
+/// Entry point: `blood run native.main`.
+pub fn main() -> u8 { provide { ui.WindowHost } { run() } }

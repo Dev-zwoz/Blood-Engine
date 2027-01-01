@@ -1,0 +1,43 @@
+/// Fixed-timestep accumulator for the game loop.
+///
+/// Feed each rendered frame's real elapsed time to `tick`; it returns how many fixed
+/// steps the simulation should run now. Fixed steps keep physics deterministic and
+/// independent of display refresh rate, which is also what makes the headless example
+/// and the unit tests reproducible.
+namespace engine.clock
+
+/// How much frame time is banked toward the next fixed step.
+pub struct Clock {
+    /// Length of one simulation step, in seconds (default: 60 steps/second).
+    pub step: f32 = 0.016666668
+    priv acc: f32 = 0.0
+}
+
+/// A clock with the default 1/60s step.
+pub fn Clock.new() -> Clock { Clock {} }
+
+/// A clock with a custom step length in seconds (e.g. `0.0625` for 16 steps/second in tests).
+pub fn Clock.with_step(step: f32) -> Clock { Clock { step } }
+
+/// Banks `frame_dt` seconds and returns the number of whole steps to simulate now.
+/// Frame time is clamped to `0.0..=0.25`s so a debugger pause or window drag cannot
+/// trigger a spiral of catch-up steps; the leftover stays banked (see `remainder`).
+pub fn Clock.tick(mut c: Clock, frame_dt: f32) -> u64 {
+    if c.step <= 0.0 { return 0u64 }
+    c.acc += engine.math.clamp_f32(frame_dt, 0.0, 0.25)
+    let n: u64 = 0
+    while c.acc >= c.step {
+        c.acc -= c.step
+        n += 1
+    }
+    n
+}
+
+/// Banked time not yet spent on a step, in seconds.
+pub fn Clock.remainder(c: Clock) -> f32 { c.acc }
+
+/// Interpolation factor `0.0..1.0` between the previous and next simulated states,
+/// for renderers that smooth motion between fixed steps.
+pub fn Clock.alpha(c: Clock) -> f32 {
+    if c.step > 0.0 { c.acc / c.step } else { 0.0 }
+}

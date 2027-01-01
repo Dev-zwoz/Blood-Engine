@@ -1,0 +1,48 @@
+/// The engine facade: world + input + clock + renderer in one value.
+///
+/// Most games only need the pieces in `engine.world` / `engine.input` / `engine.clock`
+/// directly; `Engine` exists as a convenient bundle and a home for the canonical frame
+/// step. The intended loop is:
+///
+/// ```text
+/// let steps = engine.frame(dt)                       // fixed steps of motion
+/// for _ in 0..steps { bounce_in_bounds(world, ...) } // your game systems per step
+/// engine.input.end_frame()                           // clear press/release edges
+/// ```
+namespace engine
+
+/// A running engine instance. All fields are public on purpose: games read and write
+/// components directly through the subsystem APIs.
+pub struct Engine {
+    pub world: engine.world.World
+    pub input: engine.input.InputState
+    pub clock: engine.clock.Clock
+    pub renderer: engine.render.Renderer
+}
+
+/// An engine with a `w` by `h` viewport and the default 60 steps/second clock.
+pub fn Engine.new(w: f32, h: f32) -> Engine {
+    Engine {
+        world: engine.world.World.new()
+        input: engine.input.InputState.new()
+        clock: engine.clock.Clock.new()
+        renderer: engine.render.Renderer.new(w, h)
+    }
+}
+
+/// An engine with a custom fixed-step length (seconds), e.g. `0.0625` in tests.
+pub fn Engine.with_step(w: f32, h: f32, step: f32) -> Engine {
+    Engine { clock: engine.clock.Clock.with_step(step), ..Engine.new(w, h) }
+}
+
+/// Advances the clock by `frame_dt` seconds, runs the motion system once per fixed
+/// step, and returns how many steps ran. Input edges are *not* cleared here —
+/// call `engine.input.end_frame()` after your update logic has read them.
+pub fn Engine.frame(mut e: Engine, frame_dt: f32) -> u64 {
+    let steps: u64 = e.clock.tick(frame_dt)
+    let dt: f32 = e.clock.step
+    for _ in 0..steps {
+        engine.world.step_motion(mut e.world, dt)
+    }
+    steps
+}
