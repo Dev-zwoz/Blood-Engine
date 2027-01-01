@@ -12,6 +12,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import __version__
 from .errors import ZwozError
 from .transpiler import transpile_source
 
@@ -70,6 +71,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        # Playground assets change between Zwoz releases; never let a browser
+        # silently reuse a stale copy (that once caused confusing errors).
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         if body:
             self.wfile.write(body)
@@ -79,6 +83,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             page = (ASSETS_DIR / "playground.html").read_text(encoding="utf-8")
             page = page.replace("%%DEMO_SOURCE%%", html.escape(demo_source()))
+            page = page.replace("%%ZWOZ_VERSION%%", __version__)
             self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/favicon.ico":

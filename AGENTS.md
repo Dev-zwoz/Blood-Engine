@@ -1,4 +1,4 @@
-Zwoz is a programming language being built in this repo (currently v0.5). The
+Zwoz is a programming language being built in this repo (currently v0.5.1). The
 reference implementation is a tree-walking interpreter in pure Python (stdlib
 only, Python >= 3.9, no dependencies): `src/zwoz/lexer.py` -> `parser.py`
 (AST in `nodes.py`) -> `interpreter.py`, driven by `cli.py` (`run` / `check` /

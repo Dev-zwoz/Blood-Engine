@@ -354,7 +354,7 @@ source .zw ──▶ lexer ──▶ tokens ──▶ parser ──▶ AST ─�
 ## Development
 
 ```sh
-PYTHONPATH=src python3 -m unittest discover -s tests -v   # 129 tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v   # 130 tests
 PYTHONPATH=src python3 -m zwoz run examples/hello.zw
 ```
 

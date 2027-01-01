@@ -54,6 +54,10 @@
   }
   #output .err { color: #ff7a7a; }
   #output .sys { color: #77809c; font-style: italic; }
+  #stale-warning {
+    display: none; padding: 10px 16px; background: #5c2e1a; color: #ffd9c4;
+    font-size: 13.5px; border-bottom: 1px solid #8a4a2b;
+  }
   @media (max-width: 820px) {
     main { flex-direction: column; }
     #editor-pane { width: 100%; min-width: 0; height: 46%; border-right: 0; border-bottom: 1px solid #262c40; }
@@ -68,6 +72,8 @@
   <select id="demo-select" title="Load a demo program" aria-label="Demo program"></select>
   <button id="run" title="Run (Ctrl+Enter)">▶ Run</button>
 </header>
+<div id="stale-warning">⚠ Your browser is running a <b>stale cached Zwoz script</b>
+(server is v%%ZWOZ_VERSION%%). Hard-refresh the page (Ctrl+Shift+R / Cmd+Shift+R) to load the current one.</div>
 <main>
   <section id="editor-pane">
     <textarea id="editor" spellcheck="false" aria-label="Zwoz source code">%%DEMO_SOURCE%%</textarea>
@@ -78,9 +84,9 @@
     <pre id="output" aria-live="polite"></pre>
   </section>
 </main>
-<script src="/assets/three.min.js"></script>
-<script src="/assets/zwoz_runtime.js"></script>
-<script src="/assets/zwoz3d.js"></script>
+<script src="/assets/three.min.js?v=0.5.1"></script>
+<script src="/assets/zwoz_runtime.js?v=0.5.1"></script>
+<script src="/assets/zwoz3d.js?v=0.5.1"></script>
 <script>
 (function () {
   var editor = document.getElementById("editor");
@@ -93,6 +99,11 @@
     span.textContent = text;
     output.appendChild(span);
     output.scrollTop = output.scrollHeight;
+  }
+
+  if (window.__zwozRuntimeVersion !== "%%ZWOZ_VERSION%%") {
+    document.getElementById("stale-warning").style.display = "block";
+    append("Warning: stale cached Zwoz scripts detected — hard-refresh (Ctrl+Shift+R).\n", "err");
   }
 
   window.__zPrintSink = function (s) { append(s); };

@@ -289,6 +289,7 @@ class Web3dHeadlessTest(unittest.TestCase):
         self.assertIn("bones=33", result.stdout)
 
 
+
 class WebBuildTest(unittest.TestCase):
     def test_web_command_builds_site(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -363,6 +364,21 @@ class PlaygroundServerTest(unittest.TestCase):
         ) as resp:
             self.assertEqual(resp.status, 200)
             self.assertIn("game3d", resp.read().decode("utf-8")[:2000])
+    def test_no_cache_and_versioned_assets(self):
+        # Regression: a browser-cached stale zwoz3d.js_once caused
+        # "module 'game3d' has no attribute 'mesh'" in the playground.
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self.port}/assets/zwoz3d.js", timeout=10
+        ) as resp:
+            self.assertIn("no-cache", resp.headers.get("Cache-Control", ""))
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as resp:
+            body = resp.read().decode("utf-8")
+        self.assertIn(f"zwoz3d.js?v={zwoz.__version__}", body)
+        self.assertIn(f'__zwozRuntimeVersion !== "{zwoz.__version__}"', body)
+        runtime = (WEBASSETS / "zwoz_runtime.js").read_text(encoding="utf-8")
+        self.assertIn(f'__zwozRuntimeVersion = "{zwoz.__version__}"', runtime)
+        page = (WEBASSETS / "page.html").read_text(encoding="utf-8")
+        self.assertIn(f"zwoz3d.js?v={zwoz.__version__}", page)
 
 
 class DemoSyncTest(unittest.TestCase):

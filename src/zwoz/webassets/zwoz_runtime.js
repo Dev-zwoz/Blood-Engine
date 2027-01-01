@@ -1,4 +1,6 @@
 "use strict";
+// Keep in sync with src/zwoz/__init__.py __version__ (asserted by tests).
+var __zwozRuntimeVersion = "0.5.1";
 /* Zwoz JavaScript runtime.
  *
  * Transpiled Zwoz programs (see src/zwoz/transpiler.py) call these helpers
