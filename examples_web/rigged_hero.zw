@@ -1,0 +1,195 @@
+// Rigged Hero — character rigging and custom meshes in Zwoz (web/3D build).
+//
+// Run it in the browser playground:
+//     zwoz play
+// or build a standalone web page:
+//     zwoz web examples_web/rigged_hero.zw
+//
+// The hero is a bone rig (hips, torso, head, shoulders, elbows, legs, knees)
+// with cube "body parts" attached to the bones. Animating = rotating bones.
+// The caterpillar is a truly skinned mesh (skin_auto weights by nearest bone).
+
+import "game3d" as g;
+import "math" as m;
+
+g.setup({"background": [14, 17, 34]});
+g.camera(5.5, 3.2, 7.5);
+g.look_at([0, 1.3, 0]);
+g.ground(36, [42, 50, 76]);
+g.light(7, 12, 6, [255, 240, 210], 1.0);
+
+// -- treadmill stripes scrolling under the hero's feet -----------------------
+let stripes = [];
+for i in range(7) {
+    let s = g.cube([3.6, 0.04, 0.8], [92, 102, 142]);
+    s.position = [0, 0.02, -12 + i * 4];
+    stripes.push(s);
+}
+
+// -- custom meshes: pyramids ---------------------------------------------------
+let pyramid_verts = [[0, 1.7, 0], [-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]];
+let pyramid_faces = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1], [1, 2, 3], [1, 3, 4]];
+let pyr1 = g.mesh(pyramid_verts, pyramid_faces, [212, 172, 102]);
+pyr1.position = [-6.5, 0, -4.5];
+pyr1.scale = [1.4, 1.4, 1.4];
+let pyr2 = g.mesh(pyramid_verts, pyramid_faces, [196, 158, 96]);
+pyr2.position = [7, 0, -7];
+pyr2.rotation = [0, 0.6, 0];
+let pyr3 = g.mesh(pyramid_verts, pyramid_faces, [220, 182, 112]);
+pyr3.position = [-8, 0, 3.5];
+pyr3.scale = [0.85, 0.85, 0.85];
+
+// -- floating torus rings --------------------------------------------------------
+let ring1 = g.torus(1.1, 0.1, [255, 190, 90]);
+ring1.position = [4.5, 2.6, -2.5];
+let ring2 = g.torus(0.7, 0.08, [120, 220, 255]);
+ring2.position = [-4.8, 1.8, 2.5];
+
+// -- the hero rig ------------------------------------------------------------------
+let hips = g.bone("hips");
+hips.position = [0, 1.05, 0];
+
+let torso = g.bone("torso", hips);
+torso.position = [0, 0.35, 0];
+let torso_mesh = g.cube([0.72, 0.85, 0.44], [60, 180, 190]);
+torso_mesh.position = [0, 1.55, 0];
+torso.attach(torso_mesh);
+
+let head = g.bone("head", torso);
+head.position = [0, 0.62, 0];
+let head_mesh = g.cube(0.55, [240, 200, 160]);
+head_mesh.position = [0, 2.32, 0];
+head.attach(head_mesh);
+let eye_l = g.cube(0.09, [30, 30, 40]);
+eye_l.position = [-0.14, 2.38, 0.28];
+head.attach(eye_l);
+let eye_r = g.cube(0.09, [30, 30, 40]);
+eye_r.position = [0.14, 2.38, 0.28];
+head.attach(eye_r);
+let hat = g.cone(0.42, 0.7, [255, 140, 60]);
+hat.position = [0, 2.95, 0];
+head.attach(hat);
+
+fn make_arm(side_name, sign) {
+    let shoulder = g.bone("shoulder_" + side_name, torso);
+    shoulder.position = [sign * 0.46, 0.42, 0];
+    let upper = g.cube([0.26, 0.7, 0.26], [60, 180, 190]);
+    upper.position = [sign * 0.5, 1.5, 0];
+    shoulder.attach(upper);
+    let elbow = g.bone("elbow_" + side_name, shoulder);
+    elbow.position = [0, -0.62, 0];
+    let fore = g.cube([0.24, 0.62, 0.24], [240, 200, 160]);
+    fore.position = [sign * 0.46, 0.92, 0];
+    elbow.attach(fore);
+    let hand = g.sphere(0.16, [240, 200, 160]);
+    hand.position = [sign * 0.46, 0.58, 0];
+    elbow.attach(hand);
+    return {"shoulder": shoulder, "elbow": elbow};
+}
+
+fn make_leg(side_name, sign) {
+    let leg = g.bone("leg_" + side_name, hips);
+    leg.position = [sign * 0.2, -0.08, 0];
+    let thigh = g.cube([0.3, 0.75, 0.3], [70, 80, 150]);
+    thigh.position = [sign * 0.2, 0.62, 0];
+    leg.attach(thigh);
+    let shin_bone = g.bone("shin_" + side_name, leg);
+    shin_bone.position = [0, -0.72, 0];
+    let shin = g.cube([0.26, 0.5, 0.26], [70, 80, 150]);
+    shin.position = [sign * 0.2, 0.28, 0];
+    shin_bone.attach(shin);
+    let foot = g.cube([0.28, 0.14, 0.44], [120, 80, 50]);
+    foot.position = [sign * 0.2, 0.07, 0.08];
+    shin_bone.attach(foot);
+    return {"leg": leg, "shin": shin_bone};
+}
+
+let arm_l = make_arm("L", -1);
+let arm_r = make_arm("R", 1);
+let leg_l = make_leg("L", -1);
+let leg_r = make_leg("R", 1);
+
+let hero_rig = g.rig(hips);
+print("Hero bones: ${hero_rig.bone_names().join(", ")}");
+
+// -- the skinned caterpillar ------------------------------------------------------
+// Bones first (their bind positions live in the same space as the vertices).
+let worm_root = g.bone("worm0");
+worm_root.position = [-1, 0.4, 4.5];
+let worm_mid = g.bone("worm1", worm_root);
+worm_mid.position = [1, 0, 0];
+let worm_tip = g.bone("worm2", worm_mid);
+worm_tip.position = [1, 0, 0];
+let worm_rig = g.rig(worm_root);
+
+// Build a tube by hand: 6 rings of 8 vertices.
+let worm_verts = [];
+let worm_faces = [];
+let sides = 8;
+let rings = 6;
+for r in range(rings) {
+    let x = -1.5 + r * 0.6;
+    for s in range(sides) {
+        let a = s * 6.28318 / sides;
+        worm_verts.push([x, 0.4 + m.cos(a) * 0.35, 4.5 + m.sin(a) * 0.35]);
+    }
+}
+for r in range(rings - 1) {
+    for s in range(sides) {
+        let s2 = (s + 1) % sides;
+        let a0 = r * sides + s;
+        let b0 = r * sides + s2;
+        let c0 = (r + 1) * sides + s2;
+        let d0 = (r + 1) * sides + s;
+        worm_faces.push([a0, d0, c0]);
+        worm_faces.push([a0, c0, b0]);
+    }
+}
+let worm = g.skin_auto(worm_rig, worm_verts, worm_faces, [140, 220, 120]);
+let worm_head = g.sphere(0.42, [110, 190, 95]);
+worm_head.position = [1.5, 0.4, 4.5];
+worm_tip.attach(worm_head);
+
+// -- animation ----------------------------------------------------------------------
+let phase = 0;
+
+g.on_tick(fn(dt, t) {
+    phase += dt * 5.2;
+    let s = m.sin(phase);
+    let s_opp = m.sin(phase + 3.14159);
+
+    // Walk cycle: legs swing, knees bend, arms counter-swing, hips bob.
+    leg_l.leg.rotation = [s * 0.55, 0, 0];
+    leg_r.leg.rotation = [s_opp * 0.55, 0, 0];
+    leg_l.shin.rotation = [-0.12 - max(0, m.sin(phase + 2.2)) * 0.65, 0, 0];
+    leg_r.shin.rotation = [-0.12 - max(0, m.sin(phase + 5.34)) * 0.65, 0, 0];
+    arm_l.shoulder.rotation = [s_opp * 0.5, 0, -0.08];
+    arm_r.shoulder.rotation = [s * 0.5, 0, 0.08];
+    arm_l.elbow.rotation = [-0.35 - max(0, s_opp) * 0.35, 0, 0];
+    arm_r.elbow.rotation = [-0.35 - max(0, s) * 0.35, 0, 0];
+    hips.position = [0, 1.05 + m.abs(s) * 0.045, 0];
+    hips.rotation = [0.05, 0, s * 0.035];
+    torso.rotation = [0.07, s * 0.09, 0];
+    head.rotation = [0, m.sin(t * 0.45) * 0.22, 0];
+
+    // Treadmill stripes scroll toward the camera.
+    for stripe in stripes {
+        let p = stripe.position;
+        p[2] += dt * 3.2;
+        if p[2] > 13 { p[2] -= 28; }
+        stripe.position = p;
+    }
+
+    // Rings spin; pyramids stay majestic.
+    ring1.rotate([dt * 0.8, dt * 1.3, 0]);
+    ring2.rotate([dt * -1.1, dt * 0.6, dt * 0.4]);
+    pyr1.rotate([0, dt * 0.12, 0]);
+
+    // Caterpillar wiggle: bones carry the skinned tube.
+    worm_mid.rotation = [0, m.sin(t * 2.6) * 0.38, 0];
+    worm_tip.rotation = [0, m.sin(t * 2.6 - 0.8) * 0.5, 0];
+    worm_root.rotation = [0, m.sin(t * 2.6 - 1.6) * 0.2, 0];
+});
+
+print("Rigged Hero: watch the walk cycle! Bones + skinned worm included.");
+g.run();

@@ -138,9 +138,10 @@ class TranspilerSemanticsTest(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node not available")
 class Web3dHeadlessTest(unittest.TestCase):
-    def test_game3d_program_runs_with_stubbed_renderer(self):
+    def _prefix_js(self) -> str:
+        """DOM stubs + real Three.js (fake renderer) + zwoz3d.js, as JS source."""
         zwoz3d_js = (WEBASSETS / "zwoz3d.js").read_text(encoding="utf-8")
-        prefix = (
+        return (
             """
         globalThis.window = globalThis;
         globalThis.devicePixelRatio = 1;
@@ -166,13 +167,23 @@ class Web3dHeadlessTest(unittest.TestCase):
             + "\n;\n"
             + zwoz3d_js
         )
-        suffix = """
-        for (let i = 0; i < 5; i++) { const cb = __rafCb; __rafCb = null; if (cb) cb(1000 + i * 16.7); }
-        (__listeners.keydown || []).forEach(f => f({ code: "ArrowRight" }));
-        for (let i = 0; i < 80; i++) { const cb = __rafCb; __rafCb = null; if (cb) cb(1200 + i * 16.7); }
-        (__listeners.keyup || []).forEach(f => f({ code: "ArrowRight" }));
-        for (let i = 0; i < 10; i++) { const cb = __rafCb; __rafCb = null; if (cb) cb(3000 + i * 16.7); }
-        """
+
+    @staticmethod
+    def _pump_js(frames: int, start_ms: int) -> str:
+        return (
+            "for (let i = 0; i < %d; i++) "
+            "{ const cb = __rafCb; __rafCb = null; if (cb) cb(%d + i * 16.7); }\n"
+            % (frames, start_ms)
+        )
+
+    def test_game3d_program_runs_with_stubbed_renderer(self):
+        suffix = (
+            self._pump_js(5, 1000)
+            + '(__listeners.keydown || []).forEach(f => f({ code: "ArrowRight" }));\n'
+            + self._pump_js(80, 1200)
+            + '(__listeners.keyup || []).forEach(f => f({ code: "ArrowRight" }));\n'
+            + self._pump_js(10, 3000)
+        )
         source = """
             import "game3d" as g;
             g.setup({"background": [16, 18, 36]});
@@ -187,9 +198,77 @@ class Web3dHeadlessTest(unittest.TestCase):
             });
             g.run();
         """
-        result = run_node(source, prefix_js=prefix, suffix_js=suffix)
+        result = run_node(source, prefix_js=self._prefix_js(), suffix_js=suffix)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("moved 90 ticks", result.stdout)
+
+    def test_mesh_and_rigging_headless(self):
+        suffix = """
+        const scene = globalThis.__zwozScene;
+        if (!scene) throw new Error("no scene exposed");
+        let meshes = [], skinned = [];
+        scene.traverse(o => { if (o.isMesh) meshes.push(o); if (o.isSkinnedMesh) skinned.push(o); });
+        const tri = meshes.find(m => m.geometry.attributes.position.count === 3 && m.geometry.index.count === 3);
+        if (!tri) throw new Error("custom mesh not found");
+        const wire = meshes.find(m => m.material && m.material.wireframe);
+        if (!wire) throw new Error("wireframe mesh not found");
+        if (skinned.length !== 2) throw new Error("expected 2 skinned meshes, got " + skinned.length);
+        for (const s of skinned) {
+          if (s.skeleton.bones.length !== 3) throw new Error("expected 3 bones");
+          if (!s.geometry.attributes.skinIndex) throw new Error("missing skinIndex");
+          const w = s.geometry.attributes.skinWeight.array;
+          for (let i = 0; i < w.length; i += 4) {
+            if (Math.abs(w[i] + w[i+1] + w[i+2] + w[i+3] - 1) > 1e-4) throw new Error("weights not normalized");
+          }
+        }
+        const s0 = skinned[0];
+        s0.skeleton.update();
+        const before = Array.from(s0.skeleton.boneMatrices.slice(0, 32));
+        s0.skeleton.bones[1].rotation.y += 0.5;
+        scene.updateMatrixWorld(true);
+        s0.skeleton.update();
+        const after = Array.from(s0.skeleton.boneMatrices.slice(0, 32));
+        if (JSON.stringify(before) === JSON.stringify(after)) throw new Error("bone matrices did not change");
+        console.log("RIGOK");
+        """
+        source = """
+            import "game3d" as g;
+            g.setup();
+            let tri = g.mesh([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]], [255, 80, 80]);
+            let wire = g.cube(1, [0, 255, 0]);
+            wire.wireframe = true;
+            let root = g.bone("root");
+            let mid = g.bone("mid", root);
+            mid.position = [1, 0, 0];
+            let tip = g.bone("tip", mid);
+            tip.position = [1, 0, 0];
+            let rig = g.rig(root);
+            print(rig.bone_names());
+            let skin = g.skin_auto(rig, [[0,0,0],[1,0,0],[2,0,0],[0,1,0],[1,1,0],[2,1,0]], [[0,1,4],[0,4,3],[1,2,5],[1,5,4]], [120, 200, 255]);
+            let skin2 = g.skin(rig, [[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]], [[[root, 1]], [[mid, 1]], [["tip", 1]]], [255, 200, 90]);
+            print("built");
+        """
+        result = run_node(source, prefix_js=self._prefix_js(), suffix_js=suffix)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('["root", "mid", "tip"]', result.stdout)
+        self.assertIn("RIGOK", result.stdout)
+
+    def test_rigged_hero_demo_runs_headless(self):
+        demo = (WEBASSETS / "demos" / "rigged_hero.zw").read_text(encoding="utf-8")
+        suffix = (
+            self._pump_js(90, 1000)
+            + """
+        const scene = globalThis.__zwozScene;
+        let skinned = 0, meshes = 0, bones = 0;
+        scene.traverse(o => { if (o.isSkinnedMesh) skinned++; if (o.isMesh) meshes++; if (o.isBone) bones++; });
+        console.log("DEMOSTATS meshes=" + meshes + " skinned=" + skinned + " bones=" + bones);
+        """
+        )
+        result = run_node(demo, prefix_js=self._prefix_js(), suffix_js=suffix)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Hero bones:", result.stdout)
+        self.assertIn("skinned=1", result.stdout)
+        self.assertIn("bones=14", result.stdout)
 
 
 class WebBuildTest(unittest.TestCase):
@@ -247,12 +326,33 @@ class PlaygroundServerTest(unittest.TestCase):
         self.assertFalse(bad["ok"])
         self.assertIn("ParseError", bad["error"])
 
+    def test_demos_listing_and_source(self):
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/demos", timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertIn("gem_collector", data["demos"])
+        self.assertIn("rigged_hero", data["demos"])
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self.port}/demo/rigged_hero", timeout=10
+        ) as resp:
+            body = resp.read().decode("utf-8")
+        self.assertIn("g.rig(", body)
+        self.assertIn("skin_auto", body)
+
     def test_asset_serving(self):
         with urllib.request.urlopen(
             f"http://127.0.0.1:{self.port}/assets/zwoz3d.js", timeout=10
         ) as resp:
             self.assertEqual(resp.status, 200)
             self.assertIn("game3d", resp.read().decode("utf-8")[:2000])
+
+
+class DemoSyncTest(unittest.TestCase):
+    def test_bundled_demos_match_examples_web(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        for name in ("gem_collector.zw", "rigged_hero.zw"):
+            bundled = (WEBASSETS / "demos" / name).read_text(encoding="utf-8")
+            example = (repo_root / "examples_web" / name).read_text(encoding="utf-8")
+            self.assertEqual(bundled, example, f"{name} copies drifted apart")
 
 
 if __name__ == "__main__":

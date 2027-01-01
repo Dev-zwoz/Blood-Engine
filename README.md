@@ -248,8 +248,17 @@ zwoz web examples_web/gem_collector.zw     # standalone page (open or host it)
 
 - **Scene**: `g.setup(options?)`, `g.camera(x, y, z)`, `g.look_at([x, y, z])`
 - **Objects**: `g.cube(size, color)`, `g.sphere(r, color)`, `g.plane(w, h, color)`,
-  `g.ground(size, color)`, `g.cylinder(rTop, rBottom, h, color)`, `g.cone(r, h, color)` —
-  created objects join the scene automatically; `g.add(obj)` / `g.remove(obj)` manage them
+  `g.ground(size, color)`, `g.cylinder(rTop, rBottom, h, color)`, `g.cone(r, h, color)`,
+  `g.torus(radius, tube, color)` — created objects join the scene automatically;
+  `g.add(obj)` / `g.remove(obj)` manage them
+- **Custom meshes**: `g.mesh(vertices, faces, color)` builds a mesh from your own
+  `[x, y, z]` vertex lists and face index lists; `obj.wireframe = true` renders wireframe
+- **Rigging**: `g.bone("hips")`, `g.bone("head", torso)` build a bone hierarchy;
+  `g.rig(root)` collects it (`rig.bone("head")`, `rig.bone_names()`);
+  `some_bone.attach(mesh)` parents a mesh to a bone so it follows your posing;
+  `g.skin(rig, verts, faces, weights, color)` (per-vertex `[bone, weight]` pairs) and
+  `g.skin_auto(rig, verts, faces, color)` (automatic nearest-bone weights) create
+  truly skinned meshes — rotate bones in your tick function to animate
 - **Colors**: `[r, g, b]` (0–255), a hex int, or a string like `"#ff8800"`
 - **Transforms**: `obj.position`, `obj.rotation`, `obj.scale`, `obj.color` properties;
   `obj.move([x, y, z])`, `obj.rotate([x, y, z])`, `obj.look_at([x, y, z])`
@@ -316,6 +325,7 @@ assert(m.sqrt(25) == 5, "sqrt is broken");
 | [`examples/exceptions.zw`](examples/exceptions.zw) | `throw` / `catch` / `finally` |
 | [`examples/modules.zw`](examples/modules.zw) (+ `lib.zw`) | imports + stdlib |
 | [`examples_web/gem_collector.zw`](examples_web/gem_collector.zw) | a 3D game (web build: `zwoz play` / `zwoz web`) |
+| [`examples_web/rigged_hero.zw`](examples_web/rigged_hero.zw) | character rigging: bones, attached body parts, skinned caterpillar |
 
 ## How it works
 
@@ -342,7 +352,7 @@ source .zw ──▶ lexer ──▶ tokens ──▶ parser ──▶ AST ─�
 ## Development
 
 ```sh
-PYTHONPATH=src python3 -m unittest discover -s tests -v   # 124 tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v   # 128 tests
 PYTHONPATH=src python3 -m zwoz run examples/hello.zw
 ```
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zwoz-lang"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zwoz — a small, friendly programming language (reference interpreter)"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -19,4 +19,4 @@ zwoz = "zwoz.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-zwoz = ["webassets/*"]
+zwoz = ["webassets/*", "webassets/demos/*"]

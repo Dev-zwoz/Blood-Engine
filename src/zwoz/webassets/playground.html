@@ -25,6 +25,10 @@
     font-size: 14px; font-weight: 700; padding: 8px 20px; cursor: pointer;
   }
   button#run:hover { background: #ff8a5c; }
+  select#demo-select {
+    background: #12151f; color: #d7e0f0; border: 1px solid #343c54; border-radius: 8px;
+    font-size: 13px; padding: 7px 10px; cursor: pointer;
+  }
   main { flex: 1; display: flex; min-height: 0; }
   #editor-pane {
     width: 42%; min-width: 300px; display: flex; flex-direction: column;
@@ -61,6 +65,7 @@
   <h1>Zwoz <span class="accent">3D</span> Playground</h1>
   <p>Write Zwoz code, press Run, play with the 3D result. Arrow keys / WASD move in games.</p>
   <div class="spacer"></div>
+  <select id="demo-select" title="Load a demo program" aria-label="Demo program"></select>
   <button id="run" title="Run (Ctrl+Enter)">▶ Run</button>
 </header>
 <main>
@@ -128,6 +133,23 @@
     var canvas = document.querySelector("#zwoz-app canvas");
     if (canvas) { canvas.setAttribute("tabindex", "0"); canvas.focus({ preventScroll: true }); }
   }
+
+  var demoSelect = document.getElementById("demo-select");
+  fetch("/demos").then(function (r) { return r.json(); }).then(function (data) {
+    (data.demos || []).forEach(function (name) {
+      var opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name.replace(/_/g, " ") + ".zw";
+      demoSelect.appendChild(opt);
+    });
+    demoSelect.value = "gem_collector";
+  }).catch(function () { /* server without /demos: editor keeps embedded demo */ });
+  demoSelect.addEventListener("change", function () {
+    fetch("/demo/" + encodeURIComponent(demoSelect.value))
+      .then(function (r) { return r.text(); })
+      .then(function (src) { editor.value = src; run(); })
+      .catch(function () { append("Error: could not load demo.\n", "err"); });
+  });
 
   runBtn.addEventListener("click", run);
   editor.addEventListener("keydown", function (e) {

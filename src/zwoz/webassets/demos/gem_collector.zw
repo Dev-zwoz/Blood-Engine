@@ -1,0 +1,106 @@
+// Gem Collector — a tiny 3D game in Zwoz (web/3D build).
+//
+// Run it in the browser playground:
+//     zwoz play
+// or build a standalone web page:
+//     zwoz web examples_web/gem_collector.zw
+//
+// Move the orange hero cube with the arrow keys or WASD and collect all
+// 5 gems. Watch for the score messages below the 3D view!
+
+import "game3d" as g;
+import "math" as m;
+
+g.setup({"background": [16, 18, 36]});
+g.camera(0, 11, 13);
+g.look_at([0, 0, 0]);
+
+g.ground(30, [36, 42, 64]);
+g.light(6, 14, 8, [255, 244, 214], 1.1);
+
+// A ring of decorative pillars around the arena.
+let pillars = [];
+for i in range(8) {
+    let a = i * 6.28318 / 8;
+    let p = g.cylinder(0.35, 0.55, 2.6, [96, 116, 196]);
+    p.position = [m.sin(a) * 11, 1.3, m.cos(a) * 11];
+    pillars.push(p);
+}
+
+class Hero {
+    fn init(obj) {
+        self.obj = obj;
+        self.speed = 6.5;
+    }
+    fn update(dt) {
+        let dx = 0;
+        let dz = 0;
+        if g.key_down("left") || g.key_down("a") { dx -= 1; }
+        if g.key_down("right") || g.key_down("d") { dx += 1; }
+        if g.key_down("up") || g.key_down("w") { dz -= 1; }
+        if g.key_down("down") || g.key_down("s") { dz += 1; }
+        self.obj.move([dx * self.speed * dt, 0, dz * self.speed * dt]);
+        // Stay inside the arena.
+        let pos = self.obj.position;
+        pos[0] = max(-13, min(13, pos[0]));
+        pos[2] = max(-13, min(13, pos[2]));
+        self.obj.position = pos;
+        self.obj.rotate([0, dt * 0.9, 0]);
+    }
+}
+
+let hero_mesh = g.cube(1, [255, 122, 80]);
+hero_mesh.position = [0, 0.5, 5];
+let hero = Hero(hero_mesh);
+
+// Gems to collect: spheres that bob and spin.
+let gem_spots = [
+    {"x": -6, "z": -4, "color": [255, 80, 120]},
+    {"x": 5, "z": -7, "color": [120, 255, 170]},
+    {"x": 8, "z": 3, "color": [120, 180, 255]},
+    {"x": -8, "z": 6, "color": [255, 220, 90]},
+    {"x": 0, "z": -10, "color": [200, 140, 255]},
+];
+
+let gems = [];
+let score = 0;
+let phase = 0;
+for spot in gem_spots {
+    let gem = g.sphere(0.45, spot.color);
+    gem.position = [spot.x, 1, spot.z];
+    gems.push({"obj": gem, "x": spot.x, "z": spot.z, "phase": phase, "taken": false});
+    phase += 1.37;
+}
+
+print("Gem Collector: move with arrow keys / WASD. Collect 5 gems!");
+
+g.on_tick(fn(dt, t) {
+    hero.update(dt);
+
+    for p in pillars {
+        p.rotate([0, dt * 0.45, 0]);
+    }
+
+    let pos = hero_mesh.position;
+    for gem in gems {
+        if gem.taken { continue; }
+        gem.obj.position = [gem.x, 0.95 + m.sin(t * 2.2 + gem.phase) * 0.22, gem.z];
+        gem.obj.rotate([0, dt * 2.2, 0]);
+        if m.abs(pos[0] - gem.x) < 1.0 && m.abs(pos[2] - gem.z) < 1.0 {
+            gem.taken = true;
+            g.remove(gem.obj);
+            score += 1;
+            print("Gem collected! Score: ${score}/5");
+            if score == 5 {
+                print("You win! Every gem collected. Press Run to play again.");
+                hero_mesh.scale = [1.7, 1.7, 1.7];
+            }
+        }
+    }
+
+    // Gentle camera sway so the scene feels alive.
+    g.camera(m.sin(t * 0.13) * 1.6, 11, 13);
+    g.look_at([0, 0, 0]);
+});
+
+g.run();

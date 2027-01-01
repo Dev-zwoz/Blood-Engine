@@ -44,12 +44,20 @@ g.run();
 '''
 
 
-def demo_source() -> str:
-    """The Gem Collector demo: from the repo checkout if present, else a fallback."""
-    candidate = Path(__file__).resolve().parents[2] / "examples_web" / "gem_collector.zw"
+DEMOS = ("gem_collector", "rigged_hero")
+_DEMOS_DIR = ASSETS_DIR / "demos"
+
+
+def demo_source(name: str = "gem_collector") -> str:
+    """A bundled demo program by name (gem_collector has an embedded fallback)."""
+    candidate = _DEMOS_DIR / f"{name}.zw"
     if candidate.is_file():
         return candidate.read_text(encoding="utf-8")
-    return _FALLBACK_DEMO
+    if name == "gem_collector":
+        return _FALLBACK_DEMO
+    if name == "rigged_hero":
+        return "// Rigged Hero demo not found in this installation.\nprint(\"see examples_web/rigged_hero.zw\");\n"
+    return ""
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -75,6 +83,16 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/favicon.ico":
             self._send(204, b"", "text/plain")
+            return
+        if path == "/demos":
+            self._send_json({"demos": list(DEMOS)})
+            return
+        if path.startswith("/demo/"):
+            name = path[len("/demo/"):]
+            if name in DEMOS:
+                self._send(200, demo_source(name).encode("utf-8"), "text/plain; charset=utf-8")
+            else:
+                self._send(404, b"unknown demo", "text/plain; charset=utf-8")
             return
         if path.startswith("/assets/"):
             name = path[len("/assets/"):]

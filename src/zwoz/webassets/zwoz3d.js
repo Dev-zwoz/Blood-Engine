@@ -143,6 +143,62 @@
         configurable: true,
     });
 
+    Object.defineProperty(GObj.prototype, "wireframe", {
+        get() {
+            const m = this.__gobj.material;
+            return !!(m && m.wireframe);
+        },
+        set(v) {
+            const m = this.__gobj.material;
+            if (!m) err("this object has no material to make wireframe");
+            m.wireframe = __ztruthy(v);
+        },
+        enumerable: true,
+        configurable: true,
+    });
+
+    // -- bones and rigs --------------------------------------------------------
+
+    // Every THREE.Bone we create is registered here so rigs can recover the
+    // same wrapper object users already hold (identity matters for ==).
+    const boneWrappers = new Map();
+
+    class BoneObj extends GObj {
+        attach(child) {
+            if (!(child instanceof GObj)) {
+                err(`attach() expects a game3d object, got ${__ztypename(child)}`);
+            }
+            this.__gobj.attach(child.__gobj);
+            return child;
+        }
+    }
+
+    class RigObj extends GObj {
+        bone(name) {
+            for (const b of this.__boneList) {
+                if (b.__gobj.name === name) return b;
+            }
+            err(`rig has no bone named '${name}'`);
+        }
+        bone_names() {
+            return this.__boneList.map((b) => b.__gobj.name);
+        }
+    }
+
+    function collectBones(rootBoneObj) {
+        const out = [];
+        const stack = [rootBoneObj.__gobj];
+        while (stack.length > 0) {
+            const node = stack.shift();
+            const wrapper = boneWrappers.get(node);
+            if (wrapper) out.push(wrapper);
+            for (const child of node.children) {
+                if (child.isBone) stack.push(child);
+            }
+        }
+        return out;
+    }
+
     // -- setup / scene management ---------------------------------------------
 
     function stopLoop() {
@@ -193,6 +249,7 @@
 
         scene = new T.Scene();
         scene.background = bg !== undefined ? toColor(bg, "setup", line, col) : new T.Color(0x141826);
+        globalThis.__zwozScene = scene; // handy for debugging/tests
 
         camera = new T.PerspectiveCamera(60, width / height, 0.1, 1000);
         camera.position.set(6, 5, 9);
@@ -243,6 +300,153 @@
             err(`${fname}() expects a game3d object, got ${__ztypename(v)}`, line, col);
         }
         return v;
+    }
+
+    // -- custom meshes and skinning --------------------------------------------
+
+    function buildGeometry(vertices, faces, fname, line, col) {
+        const T = requireThree(fname, line, col);
+        if (!Array.isArray(vertices) || vertices.length === 0) {
+            err(`${fname}() needs a non-empty list of [x, y, z] vertices`, line, col);
+        }
+        if (!Array.isArray(faces) || faces.length === 0) {
+            err(`${fname}() needs a non-empty list of faces (vertex index lists)`, line, col);
+        }
+        const pos = [];
+        vertices.forEach((v, i) => {
+            const p = vec3Arg(fname, v, line, col);
+            pos.push(p[0], p[1], p[2]);
+            void i;
+        });
+        const idx = [];
+        faces.forEach((face, fi) => {
+            if (!Array.isArray(face) || face.length < 3) {
+                err(`${fname}() face ${fi} must list at least 3 vertex indexes`, line, col);
+            }
+            for (const i of face) {
+                if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= vertices.length) {
+                    err(`${fname}() face ${fi} has invalid vertex index ${__zstringify(i, false)}`, line, col);
+                }
+            }
+            for (let k = 1; k + 1 < face.length; k++) idx.push(face[0], face[k], face[k + 1]);
+        });
+        const geo = new T.BufferGeometry();
+        geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+        geo.setIndex(idx);
+        geo.computeVertexNormals();
+        return geo;
+    }
+
+    function customMaterial(fname, colorArg, line, col) {
+        const T = requireThree(fname, line, col);
+        const color = colorArg !== undefined
+            ? toColor(colorArg, fname, line, col)
+            : new T.Color(0xffffff);
+        return new T.MeshStandardMaterial({
+            color, roughness: 0.65, metalness: 0.05, side: T.DoubleSide,
+        });
+    }
+
+    function checkRig(fname, v, line, col) {
+        if (!(v instanceof RigObj)) {
+            err(`${fname}() expects a rig from g.rig(), got ${__ztypename(v)}`, line, col);
+        }
+        return v;
+    }
+
+    function resolveBoneIndex(rig, ref, fname, line, col) {
+        let boneObj = null;
+        if (typeof ref === "string") {
+            boneObj = rig.__boneList.find((b) => b.__gobj.name === ref) || null;
+        } else if (ref instanceof BoneObj) {
+            boneObj = rig.__boneList.includes(ref) ? ref : null;
+        }
+        if (!boneObj) {
+            err(`${fname}(): bone ${__zstringify(ref, false)} is not part of this rig`, line, col);
+        }
+        return rig.__boneList.indexOf(boneObj);
+    }
+
+    // Build skinIndex/skinWeight arrays. `weightsSpec` is per-vertex lists of
+    // [bone, weight] pairs, or the string "auto" (nearest bones, smooth falloff).
+    function buildSkinData(rig, vertices, weightsSpec, fname, line, col) {
+        const skinIndex = new Uint16Array(vertices.length * 4);
+        const skinWeight = new Float32Array(vertices.length * 4);
+
+        function writeVertex(vi, pairs) {
+            // pairs: [ [boneIndex, weight], ... ] with weight > 0
+            const kept = pairs
+                .filter((p) => p[1] > 0)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 4);
+            if (kept.length === 0) {
+                err(`${fname}(): vertex ${vi} has no bone weights`, line, col);
+            }
+            let sum = 0;
+            for (const p of kept) sum += p[1];
+            kept.forEach((p, slot) => {
+                skinIndex[vi * 4 + slot] = p[0];
+                skinWeight[vi * 4 + slot] = p[1] / sum;
+            });
+        }
+
+        if (weightsSpec === "auto") {
+            const T = requireThree(fname, line, col);
+            scene.updateMatrixWorld(true);
+            const bonePos = rig.__boneList.map((b) => {
+                const v = new T.Vector3();
+                b.__gobj.getWorldPosition(v);
+                return v;
+            });
+            vertices.forEach((v, vi) => {
+                const p = vec3Arg(fname, v, line, col);
+                const dists = bonePos.map((bp, bi) => {
+                    const dx = p[0] - bp.x, dy = p[1] - bp.y, dz = p[2] - bp.z;
+                    return [bi, 1 / (dx * dx + dy * dy + dz * dz + 1e-6)];
+                });
+                writeVertex(vi, dists);
+            });
+        } else {
+            if (!Array.isArray(weightsSpec) || weightsSpec.length !== vertices.length) {
+                err(`${fname}() weights must be a list with one entry per vertex`, line, col);
+            }
+            weightsSpec.forEach((perVertex, vi) => {
+                if (!Array.isArray(perVertex) || perVertex.length === 0) {
+                    err(`${fname}(): weights for vertex ${vi} must be a non-empty list of [bone, weight] pairs`, line, col);
+                }
+                const pairs = perVertex.map((pair) => {
+                    if (!Array.isArray(pair) || pair.length !== 2) {
+                        err(`${fname}(): weight for vertex ${vi} must be a [bone, weight] pair`, line, col);
+                    }
+                    const bi = resolveBoneIndex(rig, pair[0], fname, line, col);
+                    const w = pair[1];
+                    if (typeof w !== "number" || w < 0) {
+                        err(`${fname}(): weight for vertex ${vi} must be a non-negative number`, line, col);
+                    }
+                    return [bi, w];
+                });
+                writeVertex(vi, pairs);
+            });
+        }
+        return { skinIndex, skinWeight };
+    }
+
+    function makeSkinned(rig, vertices, faces, weightsSpec, colorArg, fname, line, col) {
+        requireScene(fname, line, col);
+        const T = requireThree(fname, line, col);
+        scene.updateMatrixWorld(true); // bind pose must be current
+        const { skinIndex, skinWeight } = buildSkinData(rig, vertices, weightsSpec, fname, line, col);
+        const geo = buildGeometry(vertices, faces, fname, line, col);
+        geo.setAttribute("skinIndex", new T.Uint16BufferAttribute(skinIndex, 4));
+        geo.setAttribute("skinWeight", new T.Float32BufferAttribute(skinWeight, 4));
+        const mesh = new T.SkinnedMesh(geo, customMaterial(fname, colorArg, line, col));
+        mesh.frustumCulled = false; // bones can move vertices outside bind bounds
+        scene.add(mesh);
+        mesh.updateMatrixWorld(true);
+        const skeleton = new T.Skeleton(rig.__boneList.map((b) => b.__gobj));
+        mesh.bind(skeleton);
+        if (mesh.normalizeSkinWeights) mesh.normalizeSkinWeights();
+        return new GObj("mesh", mesh);
     }
 
     // -- keyboard --------------------------------------------------------------
@@ -389,6 +593,72 @@
             const h = numArg("cone", args[1], l, c);
             return makeMesh("cone", new T.ConeGeometry(r, h, 24), args[2], l, c, false);
         }, "cone"),
+
+        torus: __zbuiltin((args, l, c) => {
+            requireScene("torus", l, c);
+            __zarity("torus", args, 2, 3, l, c);
+            const T = requireThree("torus", l, c);
+            const r = numArg("torus", args[0], l, c);
+            const tube = numArg("torus", args[1], l, c);
+            return makeMesh("torus", new T.TorusGeometry(r, tube, 16, 40), args[2], l, c, false);
+        }, "torus"),
+
+        mesh: __zbuiltin((args, l, c) => {
+            requireScene("mesh", l, c);
+            __zarity("mesh", args, 2, 3, l, c);
+            const T = requireThree("mesh", l, c);
+            const geo = buildGeometry(args[0], args[1], "mesh", l, c);
+            const m = new T.Mesh(geo, customMaterial("mesh", args[2], l, c));
+            scene.add(m);
+            return new GObj("mesh", m);
+        }, "mesh"),
+
+        bone: __zbuiltin((args, l, c) => {
+            __zarity("bone", args, 1, 2, l, c);
+            if (typeof args[0] !== "string") {
+                err(`bone() expects a name string, got ${__ztypename(args[0])}`, l, c);
+            }
+            const T = requireThree("bone", l, c);
+            const bone = new T.Bone();
+            bone.name = args[0];
+            const wrapper = new BoneObj("bone", bone);
+            boneWrappers.set(bone, wrapper);
+            if (args.length === 2) {
+                if (!(args[1] instanceof BoneObj)) {
+                    err(`bone() parent must be a bone, got ${__ztypename(args[1])}`, l, c);
+                }
+                args[1].__gobj.add(bone);
+            }
+            return wrapper;
+        }, "bone"),
+
+        rig: __zbuiltin((args, l, c) => {
+            requireScene("rig", l, c);
+            __zarity("rig", args, 1, 1, l, c);
+            if (!(args[0] instanceof BoneObj)) {
+                err(`rig() expects a root bone from g.bone(), got ${__ztypename(args[0])}`, l, c);
+            }
+            const rigObj = new RigObj("rig", args[0].__gobj);
+            rigObj.__boneList = collectBones(args[0]);
+            scene.add(args[0].__gobj);
+            return rigObj;
+        }, "rig"),
+
+        // Manual skinning: weights[i] is a list of [bone, weight] pairs, where
+        // bone is a BoneObj from the rig or its name string.
+        skin: __zbuiltin((args, l, c) => {
+            __zarity("skin", args, 4, 5, l, c);
+            const rig = checkRig("skin", args[0], l, c);
+            return makeSkinned(rig, args[1], args[2], args[3], args[4], "skin", l, c);
+        }, "skin"),
+
+        // Skinning with automatic weights: each vertex follows its nearest
+        // bones (inverse-distance falloff over the 4 nearest influences).
+        skin_auto: __zbuiltin((args, l, c) => {
+            __zarity("skin_auto", args, 3, 4, l, c);
+            const rig = checkRig("skin_auto", args[0], l, c);
+            return makeSkinned(rig, args[1], args[2], "auto", args[3], "skin_auto", l, c);
+        }, "skin_auto"),
 
         light: __zbuiltin((args, l, c) => {
             requireScene("light", l, c);
