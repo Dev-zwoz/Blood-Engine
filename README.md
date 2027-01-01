@@ -7,7 +7,9 @@ closures, classes with inheritance, exceptions, modules and a standard library,
 string interpolation, type annotations, list comprehensions, and a REPL — with
 clean errors that point at the offending line. The reference implementation is a
 tree-walking interpreter in pure Python (standard library only), so it runs
-anywhere Python 3.9+ runs.
+anywhere Python 3.9+ runs. The same programs can also be **transpiled to
+JavaScript for the browser**, including a Three.js-backed `game3d` module
+for building 3D games in Zwoz (see [Zwoz 3D](#zwoz-3d-games-in-the-browser)).
 
 ```zwoz
 // everything at once:
@@ -215,6 +217,55 @@ binds the file stem (`mid`). See [`examples/modules.zw`](examples/modules.zw).
 - **`fs`** — `read write append exists is_dir is_file list_dir mkdir remove`
   (paths are relative to the importing file).
 
+### Zwoz 3D: games in the browser
+
+Zwoz transpiles to JavaScript, and the `game3d` builtin module is backed by
+[Three.js](https://threejs.org/). Write a 3D game in Zwoz, run it in the
+playground while you edit, or build a standalone web page:
+
+```zwoz
+import "game3d" as g;
+
+g.setup({"background": [16, 18, 36]});
+g.camera(0, 11, 13);
+g.ground(30, [36, 42, 64]);
+
+let hero = g.cube(1, [255, 122, 80]);
+hero.position = [0, 0.5, 5];
+
+g.on_tick(fn(dt, t) {
+    if g.key_down("right") { hero.move([dt * 6, 0, 0]); }
+    hero.rotate([0, dt, 0]);
+});
+
+g.run();
+```
+
+```sh
+zwoz play                                  # playground: editor + live 3D view
+zwoz web examples_web/gem_collector.zw     # standalone page (open or host it)
+```
+
+- **Scene**: `g.setup(options?)`, `g.camera(x, y, z)`, `g.look_at([x, y, z])`
+- **Objects**: `g.cube(size, color)`, `g.sphere(r, color)`, `g.plane(w, h, color)`,
+  `g.ground(size, color)`, `g.cylinder(rTop, rBottom, h, color)`, `g.cone(r, h, color)` —
+  created objects join the scene automatically; `g.add(obj)` / `g.remove(obj)` manage them
+- **Colors**: `[r, g, b]` (0–255), a hex int, or a string like `"#ff8800"`
+- **Transforms**: `obj.position`, `obj.rotation`, `obj.scale`, `obj.color` properties;
+  `obj.move([x, y, z])`, `obj.rotate([x, y, z])`, `obj.look_at([x, y, z])`
+- **Lights**: `g.light(x, y, z, color, intensity?)`, `g.ambient(color, intensity?)`
+  (setup already adds a basic ambient + directional light)
+- **Loop & input**: `g.on_tick(fn(dt, t) { ... })`, `g.run()`, `g.stop()`,
+  `g.key_down("left")` / `"a"` / `"space"` …, `g.keys()`, `g.mouse()`
+
+A complete little game — move a hero cube, collect bobbing gems — lives in
+[`examples_web/gem_collector.zw`](examples_web/gem_collector.zw).
+
+Web-build notes: it's the same language, with a few platform differences —
+`import` of your own `.zw` files and the `fs` module aren't available (builtin
+modules are), type annotations aren't enforced, and JS has a single number
+type so `4 / 2` prints as `2` rather than `2.0`.
+
 ### Builtins
 
 `print(...)`, `write(...)` (no newline), `len(x)`, `push(list, v)`, `pop(list)`,
@@ -231,6 +282,8 @@ zwoz <file.zw> [-- args...]       shorthand for run
 zwoz check <file.zw>              parse only
 zwoz test [dir]                   run *_test.zw / test_*.zw under dir
 zwoz init [dir]                   scaffold a new project (main.zw)
+zwoz web <file.zw> [-o dir]       build a standalone 3D web page (Three.js)
+zwoz play [port]                  3D playground server in your browser
 zwoz repl                         interactive interpreter (multiline aware)
 zwoz --version / --help
 ```
@@ -262,6 +315,7 @@ assert(m.sqrt(25) == 5, "sqrt is broken");
 | [`examples/oop.zw`](examples/oop.zw) | classes, inheritance, `super`, `str()` |
 | [`examples/exceptions.zw`](examples/exceptions.zw) | `throw` / `catch` / `finally` |
 | [`examples/modules.zw`](examples/modules.zw) (+ `lib.zw`) | imports + stdlib |
+| [`examples_web/gem_collector.zw`](examples_web/gem_collector.zw) | a 3D game (web build: `zwoz play` / `zwoz web`) |
 
 ## How it works
 
@@ -278,23 +332,28 @@ source .zw ──▶ lexer ──▶ tokens ──▶ parser ──▶ AST ─�
   closures, classes, exceptions, modules, builtins, type-aware equality
   (`1 == true` is `false`).
 - **`src/zwoz/stdlib.py`** — builtin modules: `math`, `json`, `time`, `random`, `fs`.
-- **`src/zwoz/cli.py`** — `run`/`check`/`test`/`init` commands and the multiline-aware REPL.
+- **`src/zwoz/transpiler.py`** — Zwoz → JavaScript transpiler for the web build.
+- **`src/zwoz/webassets/`** — the JS runtime (`zwoz_runtime.js`), the Three.js-backed
+  `game3d` module (`zwoz3d.js`), vendored Three.js, and the page templates.
+- **`src/zwoz/server.py`** — the `zwoz play` playground server (`/compile` endpoint).
+- **`src/zwoz/cli.py`** — `run`/`check`/`test`/`init`/`web`/`play` commands and the REPL.
 - Full grammar: [`docs/grammar.md`](docs/grammar.md).
 
 ## Development
 
 ```sh
-PYTHONPATH=src python3 -m unittest discover -s tests -v   # 106 tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v   # 124 tests
 PYTHONPATH=src python3 -m zwoz run examples/hello.zw
 ```
 
-Lexer, parser, interpreter, features and CLI are each covered by their own test
-module in `tests/`. When you change the syntax, update `docs/grammar.md` too.
+Lexer, parser, interpreter, features, CLI and the transpiler/web build are
+each covered by their own test module in `tests/` (JS semantics run under Node
+when it's available). When you change the syntax, update `docs/grammar.md` too.
 
 ## Roadmap
 
 - [ ] Bytecode compiler + VM (replace/augment the tree-walker, keep the front end)
-- [ ] A browser playground (compile Zwoz → JavaScript, or port the interpreter)
+- [x] Browser playground + Three.js 3D games (`zwoz play`, `zwoz web`)
 - [ ] Package manager (`zwoz.toml`, like Cargo's manifest)
 - [ ] Self-hosting: write the interpreter in Zwoz itself
 

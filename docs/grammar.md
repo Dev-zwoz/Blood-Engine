@@ -1,4 +1,4 @@
-# Zwoz grammar (v0.2)
+# Zwoz grammar (v0.3)
 
 EBNF. Terminals are quoted. `;` terminates simple statements; blocks and
 declarations do not need one (a trailing `;` is allowed and ignored).
@@ -133,3 +133,13 @@ comment     = "//" { any_char_except_newline } newline
   are cached; their top-level definitions become module attributes.
 - String interpolation: `"$x"`, `"${expr}"`, `"$$"` for a literal dollar.
   Interpolated values are formatted like `print` (honoring `str()`).
+
+## Web build (same grammar)
+
+`src/zwoz/transpiler.py` compiles this grammar to JavaScript for the browser
+(Three.js `game3d` module for 3D games; see README). Runtime differences from
+the interpreter: no file imports or `fs`; annotations not enforced; a single
+JS number type (so `4 / 2` prints `2`, and `type(2.0)` is `"int"`);
+`return`/`break`/`continue` outside a function/loop is a compile-time error.
+Everything else — truthiness, equality, interpolation, classes, exceptions —
+matches the interpreter, pinned by `tests/test_transpiler.py`.

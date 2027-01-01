@@ -28,6 +28,8 @@ Usage:
   zwoz check <file.zw>              parse only; report syntax errors
   zwoz test [dir]                   run *_test.zw / test_*.zw files under dir (default: .)
   zwoz init [dir]                   scaffold a new project with a main.zw
+  zwoz web <file.zw> [-o dir]       build a standalone 3D web page (Three.js)
+  zwoz play [port]                  start the 3D playground server (default port 8000)
   zwoz repl                         interactive interpreter
   zwoz --version                    print the version
   zwoz --help                       show this help
@@ -57,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
         return _test_command(rest)
     if command == "init":
         return _init_command(rest)
+    if command == "web":
+        return _web_command(rest)
+    if command == "play":
+        return _play_command(rest)
     if command == "run":
         return _run_command(rest)
     if command.endswith(".zw"):
@@ -159,6 +165,84 @@ def _init_command(rest: list[str]) -> int:
         return 66
     print(f"created {main_file}")
     print(f"run it with: zwoz {main_file}")
+    return 0
+
+
+def _webassets_dir() -> Path:
+    return Path(__file__).parent / "webassets"
+
+
+def _web_command(rest: list[str]) -> int:
+    """Build a standalone 3D web page: transpile + vendored Three.js/runtime."""
+    from .transpiler import transpile_source
+
+    source_file = None
+    out_dir = None
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg in ("-o", "--out"):
+            if i + 1 >= len(rest):
+                print("usage: zwoz web <file.zw> [-o dir]", file=sys.stderr)
+                return 2
+            out_dir = rest[i + 1]
+            i += 2
+        elif arg.startswith("-"):
+            print(f"zwoz: unknown option {arg!r}", file=sys.stderr)
+            print("usage: zwoz web <file.zw> [-o dir]", file=sys.stderr)
+            return 2
+        elif source_file is None:
+            source_file = arg
+            i += 1
+        else:
+            print("usage: zwoz web <file.zw> [-o dir]", file=sys.stderr)
+            return 2
+    if source_file is None:
+        print("usage: zwoz web <file.zw> [-o dir]", file=sys.stderr)
+        return 2
+    source = _read_source(source_file)
+    if source is None:
+        return 66
+    try:
+        js = transpile_source(source)
+    except ZwozError as exc:
+        print(exc.format(source_file), file=sys.stderr)
+        return exc.exit_code
+    target = Path(out_dir) if out_dir else Path(source_file).stem + "-web"
+    assets = _webassets_dir()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for name in ("three.min.js", "zwoz_runtime.js", "zwoz3d.js"):
+            (target / name).write_bytes((assets / name).read_bytes())
+        (target / "game.js").write_text(js, encoding="utf-8")
+        (target / "index.html").write_text(
+            (assets / "page.html").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    except OSError as exc:
+        print(f"zwoz: cannot write web build: {exc.strerror or exc}", file=sys.stderr)
+        return 66
+    print(f"built {target}/index.html")
+    print("open it in a browser, or serve the folder:  python3 -m http.server --directory "
+          f"{target}")
+    return 0
+
+
+def _play_command(rest: list[str]) -> int:
+    port = 8000
+    if rest:
+        if not rest[0].isdigit():
+            print("usage: zwoz play [port]", file=sys.stderr)
+            return 2
+        port = int(rest[0])
+    from .server import serve
+
+    try:
+        serve(port)
+    except KeyboardInterrupt:
+        return 0
+    except OSError as exc:
+        print(f"zwoz: cannot start playground server: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     return 0
 
 
