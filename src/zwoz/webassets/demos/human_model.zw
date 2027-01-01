@@ -1,0 +1,261 @@
+// Human Model — a proper little person built from bones and capsules.
+//
+// Run it in the browser playground:
+//     zwoz play          (pick "human model" in the demo dropdown)
+// or build a standalone web page:
+//     zwoz web examples_web/human_model.zw
+//
+// make_human(cfg) builds a rigged human (11 bones, ~1.8 units tall):
+// head with hair/eyes/nose/mouth, tapered torso, capsule arms and legs,
+// joint spheres, hands and shoes. Three humans, three personalities:
+// one waves, one walks, one just breathes and looks around.
+
+import "game3d" as g;
+import "math" as m;
+
+g.setup({"background": [15, 18, 36]});
+g.camera(4.2, 2.1, 6.8);
+g.look_at([0, 1.05, 0]);
+g.ground(36, [42, 50, 76]);
+g.light(7, 12, 6, [255, 240, 210], 1.0);
+
+// -- scenery: pyramids, a floating ring -----------------------------------------
+let pyramid_verts = [[0, 1.7, 0], [-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]];
+let pyramid_faces = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1], [1, 2, 3], [1, 3, 4]];
+let pyr = g.mesh(pyramid_verts, pyramid_faces, [212, 172, 102]);
+pyr.position = [-6.5, 0, -5];
+pyr.scale = [1.3, 1.3, 1.3];
+let pyr2 = g.mesh(pyramid_verts, pyramid_faces, [196, 158, 96]);
+pyr2.position = [7, 0, -6];
+pyr2.rotation = [0, 0.7, 0];
+let ring = g.torus(1.3, 0.11, [255, 190, 90]);
+ring.position = [0, 2.9, -3.2];
+
+// -- treadmill stripes under the walker -------------------------------------------
+let stripes = [];
+for i in range(7) {
+    let s = g.cube([1.3, 0.04, 0.7], [92, 102, 142]);
+    s.position = [-2.7, 0.02, -10.5 + i * 3.5];
+    stripes.push(s);
+}
+
+// -- make_human(cfg) -----------------------------------------------------------------
+// cfg: {"skin": [r,g,b], "hair": [...], "shirt": [...], "pants": [...], "shoe": [...]}
+// Proportions (bind pose, facing +Z, ground at y=0, total height ~1.82):
+// hips 0.98 | torso pivot 1.38 | head center 1.68 | shoulders 1.52 | elbows 1.22
+// hip joints 0.95 | knees 0.45 | feet ~0.08
+fn make_arm(ret, side_name, sign, shirt, skin) {
+    let bone_name = "shoulder_" + side_name;
+    let shoulder = g.bone(bone_name, ret.torso);
+    shoulder.position = [sign * 0.2, 0.14, 0];
+    let joint = g.sphere(0.072, shirt);
+    joint.position = [sign * 0.2, 1.52, 0];
+    shoulder.attach(joint);
+    let upper = g.capsule(0.052, 0.19, shirt);
+    upper.position = [sign * 0.2, 1.37, 0];
+    shoulder.attach(upper);
+
+    let elbow = g.bone("elbow_" + side_name, shoulder);
+    elbow.position = [0, -0.3, 0];
+    let elbow_ball = g.sphere(0.046, skin);
+    elbow_ball.position = [sign * 0.2, 1.22, 0];
+    elbow.attach(elbow_ball);
+    let fore = g.capsule(0.04, 0.19, skin);
+    fore.position = [sign * 0.2, 1.08, 0];
+    elbow.attach(fore);
+    let hand = g.sphere(0.048, skin);
+    hand.position = [sign * 0.2, 0.9, 0];
+    hand.scale = [0.9, 1.2, 0.55];
+    elbow.attach(hand);
+
+    ret[bone_name] = shoulder;
+    ret["elbow_" + side_name] = elbow;
+}
+
+fn make_leg(ret, side_name, sign, pants, shoe) {
+    let bone_name = "leg_" + side_name;
+    let leg = g.bone(bone_name, ret.hips);
+    leg.position = [sign * 0.1, -0.03, 0];
+    let hip_ball = g.sphere(0.085, pants);
+    hip_ball.position = [sign * 0.1, 0.95, 0];
+    leg.attach(hip_ball);
+    let thigh = g.capsule(0.072, 0.33, pants);
+    thigh.position = [sign * 0.1, 0.72, 0];
+    leg.attach(thigh);
+
+    let shin_bone = g.bone("shin_" + side_name, leg);
+    shin_bone.position = [0, -0.5, 0];
+    let knee = g.sphere(0.06, pants);
+    knee.position = [sign * 0.1, 0.45, 0];
+    shin_bone.attach(knee);
+    let shin = g.capsule(0.052, 0.3, pants);
+    shin.position = [sign * 0.1, 0.25, 0];
+    shin_bone.attach(shin);
+    let sock = g.sphere(0.042, [235, 235, 235]);
+    sock.position = [sign * 0.1, 0.09, 0];
+    shin_bone.attach(sock);
+    let shoe_mesh = g.sphere(0.075, shoe);
+    shoe_mesh.position = [sign * 0.1, 0.055, 0.045];
+    shoe_mesh.scale = [0.85, 0.5, 1.55];
+    shin_bone.attach(shoe_mesh);
+
+    ret[bone_name] = leg;
+    ret["shin_" + side_name] = shin_bone;
+}
+
+fn make_human(cfg) {
+    let skin = cfg.skin;
+    let hair = cfg.hair;
+    let shirt = cfg.shirt;
+    let pants = cfg.pants;
+    let shoe = cfg.shoe;
+
+    let hips = g.bone("hips");
+    hips.position = [0, 0.98, 0];
+    let torso = g.bone("torso", hips);
+    torso.position = [0, 0.4, 0];
+    let head_bone = g.bone("head", torso);
+    head_bone.position = [0, 0.3, 0];
+
+    let ret = {"hips": hips, "torso": torso, "head": head_bone};
+
+    // Pelvis, belt, belly, tapered torso, chest.
+    let pelvis = g.sphere(0.155, pants);
+    pelvis.position = [0, 1.0, 0];
+    pelvis.scale = [1.18, 0.78, 0.82];
+    hips.attach(pelvis);
+    let belt = g.cylinder(0.15, 0.155, 0.06, [58, 44, 34]);
+    belt.position = [0, 1.09, 0];
+    belt.scale = [1.12, 1, 0.8];
+    torso.attach(belt);
+    let belly = g.sphere(0.145, shirt);
+    belly.position = [0, 1.2, 0];
+    belly.scale = [1.05, 0.95, 0.8];
+    torso.attach(belly);
+    let chest_cyl = g.cylinder(0.165, 0.135, 0.52, shirt);
+    chest_cyl.position = [0, 1.34, 0];
+    chest_cyl.scale = [1.12, 1, 0.74];
+    torso.attach(chest_cyl);
+    let chest = g.sphere(0.16, shirt);
+    chest.position = [0, 1.48, 0];
+    chest.scale = [1.18, 0.9, 0.78];
+    torso.attach(chest);
+
+    // Neck and head.
+    let neck = g.cylinder(0.045, 0.05, 0.1, skin);
+    neck.position = [0, 1.57, 0];
+    head_bone.attach(neck);
+    let head_mesh = g.sphere(0.125, skin);
+    head_mesh.position = [0, 1.68, 0];
+    head_mesh.scale = [0.92, 1.12, 0.98];
+    head_bone.attach(head_mesh);
+    let hair_mesh = g.sphere(0.132, hair);
+    hair_mesh.position = [0, 1.715, -0.028];
+    hair_mesh.scale = [0.98, 1.05, 1.0];
+    head_bone.attach(hair_mesh);
+    for side in [-1, 1] {
+        let eye = g.sphere(0.016, [25, 22, 30]);
+        eye.position = [side * 0.048, 1.695, 0.115];
+        head_bone.attach(eye);
+        let ear = g.sphere(0.034, skin);
+        ear.position = [side * 0.115, 1.68, 0];
+        ear.scale = [0.5, 1, 0.7];
+        head_bone.attach(ear);
+    }
+    let nose = g.cone(0.028, 0.07, skin);
+    nose.position = [0, 1.665, 0.135];
+    nose.rotation = [1.5708, 0, 0];
+    head_bone.attach(nose);
+    let mouth = g.cube([0.05, 0.009, 0.008], [130, 65, 65]);
+    mouth.position = [0, 1.615, 0.118];
+    head_bone.attach(mouth);
+
+    make_arm(ret, "L", -1, shirt, skin);
+    make_arm(ret, "R", 1, shirt, skin);
+    make_leg(ret, "L", -1, pants, shoe);
+    make_leg(ret, "R", 1, pants, shoe);
+
+    ret.rig = g.rig(hips);
+    return ret;
+}
+
+fn place(human, x, z, scale, yaw) {
+    human.hips.position = [x, 0.98 * scale, z];
+    human.hips.scale = [scale, scale, scale];
+    human.hips.rotation = [0, yaw, 0];
+}
+
+// -- three humans, three personalities --------------------------------------------
+let ada = make_human({"skin": [240, 200, 160], "hair": [92, 55, 30],
+                      "shirt": [230, 90, 70], "pants": [60, 70, 120], "shoe": [50, 50, 55]});
+place(ada, 0, 1.6, 1.0, 0);
+
+let ben = make_human({"skin": [180, 130, 95], "hair": [30, 25, 25],
+                      "shirt": [70, 160, 110], "pants": [80, 80, 90], "shoe": [205, 205, 205]});
+place(ben, -2.7, -0.6, 0.97, 0);
+
+let cia = make_human({"skin": [250, 215, 175], "hair": [205, 140, 60],
+                      "shirt": [240, 200, 80], "pants": [200, 110, 150], "shoe": [245, 245, 245]});
+place(cia, 2.7, -0.8, 0.72, -0.35);
+
+print("Three humans, one make_human(): ${len(ada.rig.bone_names())} bones each.");
+
+// Ada waves hello (raise right arm, oscillate forearm, lower; repeat).
+g.on_tick(fn(dt, t) {
+    let ph = t % 5.0;
+    let amp = 1;
+    if ph < 1 { amp = ph; }
+    if ph > 4 { amp = 5 - ph; }
+    ada.shoulder_R.rotation = [0, 0, 2.35 * amp];
+    ada.elbow_R.rotation = [0, 0, amp * m.sin(t * 7.0) * 0.45];
+    ada.shoulder_L.rotation = [m.sin(t * 1.3) * 0.05, 0, -0.06];
+    ada.elbow_L.rotation = [-0.18 - m.sin(t * 1.3) * 0.03, 0, 0];
+    ada.torso.rotation = [0.02 + m.sin(t * 1.3) * 0.015, 0, m.sin(t * 0.9) * 0.02];
+    ada.head.rotation = [0.04, m.sin(t * 0.5) * 0.12, 0.05 * amp + m.sin(t * 7.0) * 0.03 * amp];
+});
+
+// Ben walks in place on the treadmill.
+let ben_phase = 0;
+let ben_base_y = 0.98 * 0.97;
+g.on_tick(fn(dt, t) {
+    ben_phase += dt * 5.4;
+    let s = m.sin(ben_phase);
+    let so = m.sin(ben_phase + 3.14159);
+    ben.leg_L.rotation = [s * 0.52, 0, 0];
+    ben.leg_R.rotation = [so * 0.52, 0, 0];
+    ben.shin_L.rotation = [-0.1 - max(0, m.sin(ben_phase + 2.3)) * 0.6, 0, 0];
+    ben.shin_R.rotation = [-0.1 - max(0, m.sin(ben_phase + 5.44)) * 0.6, 0, 0];
+    ben.shoulder_L.rotation = [so * 0.42, 0, -0.07];
+    ben.shoulder_R.rotation = [s * 0.42, 0, 0.07];
+    ben.elbow_L.rotation = [-0.3 - max(0, so) * 0.3, 0, 0];
+    ben.elbow_R.rotation = [-0.3 - max(0, s) * 0.3, 0, 0];
+    ben.hips.position = [-2.7, ben_base_y + m.abs(s) * 0.045, -0.6];
+    ben.hips.rotation = [0.04, 0, s * 0.03];
+    ben.torso.rotation = [0.08, s * 0.07, 0];
+    ben.head.rotation = [0.05, 0, 0];
+
+    for stripe in stripes {
+        let p = stripe.position;
+        p[2] += dt * 2.9;
+        if p[2] > 12 { p[2] -= 24.5; }
+        stripe.position = p;
+    }
+});
+
+// Cia breathes and looks around.
+g.on_tick(fn(dt, t) {
+    let breath = m.sin(t * 1.5);
+    cia.torso.rotation = [0.02 + breath * 0.018, 0, 0];
+    cia.head.rotation = [0.03, m.sin(t * 0.35) * 0.42, m.sin(t * 0.8) * 0.03];
+    cia.shoulder_L.rotation = [breath * 0.035, 0, -0.07];
+    cia.shoulder_R.rotation = [breath * 0.035, 0, 0.07];
+    cia.elbow_L.rotation = [-0.22, 0, 0];
+    cia.elbow_R.rotation = [-0.22, 0, 0];
+});
+
+// Ring spins slowly above it all.
+g.on_tick(fn(dt, t) {
+    ring.rotate([dt * 0.5, dt * 0.9, 0]);
+});
+
+g.run();

@@ -235,6 +235,7 @@ class Web3dHeadlessTest(unittest.TestCase):
             import "game3d" as g;
             g.setup();
             let tri = g.mesh([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]], [255, 80, 80]);
+            let cap = g.capsule(0.2, 0.5, [10, 20, 30]);
             let wire = g.cube(1, [0, 255, 0]);
             wire.wireframe = true;
             let root = g.bone("root");
@@ -269,6 +270,23 @@ class Web3dHeadlessTest(unittest.TestCase):
         self.assertIn("Hero bones:", result.stdout)
         self.assertIn("skinned=1", result.stdout)
         self.assertIn("bones=14", result.stdout)
+
+
+    def test_human_model_demo_runs_headless(self):
+        demo = (WEBASSETS / "demos" / "human_model.zw").read_text(encoding="utf-8")
+        suffix = (
+            self._pump_js(150, 1000)
+            + """
+        const scene = globalThis.__zwozScene;
+        let meshes = 0, bones = 0;
+        scene.traverse(o => { if (o.isMesh) meshes++; if (o.isBone) bones++; });
+        console.log("HUMANSTATS meshes=" + meshes + " bones=" + bones);
+        """
+        )
+        result = run_node(demo, prefix_js=self._prefix_js(), suffix_js=suffix)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("11 bones each", result.stdout)
+        self.assertIn("bones=33", result.stdout)
 
 
 class WebBuildTest(unittest.TestCase):
@@ -331,6 +349,7 @@ class PlaygroundServerTest(unittest.TestCase):
             data = json.loads(resp.read().decode("utf-8"))
         self.assertIn("gem_collector", data["demos"])
         self.assertIn("rigged_hero", data["demos"])
+        self.assertIn("human_model", data["demos"])
         with urllib.request.urlopen(
             f"http://127.0.0.1:{self.port}/demo/rigged_hero", timeout=10
         ) as resp:
@@ -349,7 +368,7 @@ class PlaygroundServerTest(unittest.TestCase):
 class DemoSyncTest(unittest.TestCase):
     def test_bundled_demos_match_examples_web(self):
         repo_root = Path(__file__).resolve().parent.parent
-        for name in ("gem_collector.zw", "rigged_hero.zw"):
+        for name in ("gem_collector.zw", "rigged_hero.zw", "human_model.zw"):
             bundled = (WEBASSETS / "demos" / name).read_text(encoding="utf-8")
             example = (repo_root / "examples_web" / name).read_text(encoding="utf-8")
             self.assertEqual(bundled, example, f"{name} copies drifted apart")

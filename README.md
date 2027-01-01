@@ -249,7 +249,8 @@ zwoz web examples_web/gem_collector.zw     # standalone page (open or host it)
 - **Scene**: `g.setup(options?)`, `g.camera(x, y, z)`, `g.look_at([x, y, z])`
 - **Objects**: `g.cube(size, color)`, `g.sphere(r, color)`, `g.plane(w, h, color)`,
   `g.ground(size, color)`, `g.cylinder(rTop, rBottom, h, color)`, `g.cone(r, h, color)`,
-  `g.torus(radius, tube, color)` — created objects join the scene automatically;
+  `g.torus(radius, tube, color)`, `g.capsule(radius, length, color)` (great for limbs) —
+  created objects join the scene automatically;
   `g.add(obj)` / `g.remove(obj)` manage them
 - **Custom meshes**: `g.mesh(vertices, faces, color)` builds a mesh from your own
   `[x, y, z]` vertex lists and face index lists; `obj.wireframe = true` renders wireframe
@@ -326,6 +327,7 @@ assert(m.sqrt(25) == 5, "sqrt is broken");
 | [`examples/modules.zw`](examples/modules.zw) (+ `lib.zw`) | imports + stdlib |
 | [`examples_web/gem_collector.zw`](examples_web/gem_collector.zw) | a 3D game (web build: `zwoz play` / `zwoz web`) |
 | [`examples_web/rigged_hero.zw`](examples_web/rigged_hero.zw) | character rigging: bones, attached body parts, skinned caterpillar |
+| [`examples_web/human_model.zw`](examples_web/human_model.zw) | a proper human: `make_human()` with face/hair/capsule limbs, three animated characters |
 
 ## How it works
 
@@ -352,7 +354,7 @@ source .zw ──▶ lexer ──▶ tokens ──▶ parser ──▶ AST ─�
 ## Development
 
 ```sh
-PYTHONPATH=src python3 -m unittest discover -s tests -v   # 128 tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v   # 129 tests
 PYTHONPATH=src python3 -m zwoz run examples/hello.zw
 ```
 

@@ -603,6 +603,15 @@
             return makeMesh("torus", new T.TorusGeometry(r, tube, 16, 40), args[2], l, c, false);
         }, "torus"),
 
+        capsule: __zbuiltin((args, l, c) => {
+            requireScene("capsule", l, c);
+            __zarity("capsule", args, 2, 3, l, c);
+            const T = requireThree("capsule", l, c);
+            const r = numArg("capsule", args[0], l, c);
+            const len = numArg("capsule", args[1], l, c);
+            return makeMesh("capsule", new T.CapsuleGeometry(r, len, 6, 14), args[2], l, c, false);
+        }, "capsule"),
+
         mesh: __zbuiltin((args, l, c) => {
             requireScene("mesh", l, c);
             __zarity("mesh", args, 2, 3, l, c);

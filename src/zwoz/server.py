@@ -44,7 +44,7 @@ g.run();
 '''
 
 
-DEMOS = ("gem_collector", "rigged_hero")
+DEMOS = ("gem_collector", "rigged_hero", "human_model")
 _DEMOS_DIR = ASSETS_DIR / "demos"
 
 
