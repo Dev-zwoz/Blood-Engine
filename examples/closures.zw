@@ -1,0 +1,20 @@
+// Closures: functions created inside functions remember their variables.
+fn make_counter(start) {
+  let n = start;
+  return fn() {
+    n = n + 1;
+    return n;
+  };
+}
+
+let counter = make_counter(10);
+print(counter());
+print(counter());
+print(counter());
+
+fn adder(k) {
+  return fn(x) { return x + k; };
+}
+
+let add5 = adder(5);
+print(add5(37));

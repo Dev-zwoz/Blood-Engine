@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zwoz-lang"
+version = "0.1.0"
+description = "Zwoz — a small, friendly programming language (reference interpreter)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Dev-zwoz" }]
+keywords = ["programming-language", "interpreter", "compiler", "zwoz"]
+
+[project.scripts]
+zwoz = "zwoz.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

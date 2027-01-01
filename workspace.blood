@@ -1,7 +1,0 @@
-/// Blood Engine workspace: the pure-Blood engine core (`engine`) plus runnable examples.
-/// `blood test` from here covers every member; target one with e.g. `blood test engine`
-/// or `blood run headless.main`.
-Workspace {
-    members: ["engine", "examples/headless", "examples/native"]
-    toolchain: "0.0.30"
-}

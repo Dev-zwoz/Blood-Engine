@@ -1,0 +1,19 @@
+// Lists and dictionaries: building, counting, and updating collections.
+let cart = {"apple": 3, "milk": 1};
+cart["bread"] = 2;
+
+let total = 0;
+for item in cart {
+  total += cart[item];
+}
+print("items in cart:", total);
+
+let prices = [120, 45, 300];
+let sum = 0;
+for price in prices {
+  sum += price;
+}
+print("sum:", sum, "count:", len(prices), "max:", max(prices));
+
+push(prices, 99);
+print("popped:", pop(prices), "remaining:", prices);

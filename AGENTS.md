@@ -1,15 +1,16 @@
-This is a Blood workspace (`workspace.blood` pins compiler 0.0.30): a pure-Blood 2D
-game engine in `engine/` plus examples (`examples/headless`, `examples/native`).
-Run `blood guide` for syntax/laws and `blood guide std` for typed stdlib signatures.
-Before writing a helper, check `blood pkg search <kw>` and `blood map --sig 'std.*<kw>*'`.
+Zwoz is a small programming language being built in this repo. The reference
+implementation is a tree-walking interpreter in pure Python (stdlib only,
+Python >= 3.9, no dependencies): `src/zwoz/lexer.py` -> `parser.py` (AST in
+`nodes.py`) -> `interpreter.py`, driven by `cli.py` (`run` / `check` / `repl`).
 
-- `blood test engine` — core unit tests (pure, no window/GPU needed).
-- `blood test headless` — deterministic end-to-end simulation test.
-- `blood check` / `blood lint` — workspace type-check and style.
-- `blood run headless.main` — console demo of the loop.
-- `blood run native.main` — window demo; needs Blood's `ui` system libraries
-  (Vulkan/wgpu-native etc., see top-level README) and `blood pkg lock` first.
+Commands:
+- `PYTHONPATH=src python3 -m unittest discover -s tests -v` — full test suite.
+- `PYTHONPATH=src python3 -m zwoz run examples/hello.zw` — run a program.
+- `PYTHONPATH=src python3 -m zwoz repl` — interactive interpreter.
 
-Keep `engine/` pure: no host services (`std.sys.*`), no `ui` references, no FFI.
-Platform code goes in examples/backends. Tests live in sibling `*_tests.blood` files;
-test names must not collide with `fn` names in the same namespace.
+Rules of the road:
+- Keep the interpreter dependency-free and 3.9-compatible.
+- Every syntax or semantics change needs tests (lexer/parser/interpreter/cli
+  suites in `tests/`) and a matching update to `docs/grammar.md`.
+- Only `false` and `nil` are falsey; `/` is float division; `**` is
+  right-associative. Pinned by tests — change docs+tests together if altered.

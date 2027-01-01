@@ -1,0 +1,9 @@
+// Hello, Zwoz! Run with: zwoz run examples/hello.zw
+let name = "world";
+let langs = ["Zwoz", "Python", "Blood"];
+
+for lang in langs {
+  print("hello from", lang);
+}
+
+print("the voice of", name);

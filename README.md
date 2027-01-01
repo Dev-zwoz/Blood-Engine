@@ -1,134 +1,186 @@
-# Blood Engine
+# Zwoz
 
-**A 2D game engine written in [Blood](https://github.com/anomalyco/blood)** — the fast,
-memory-safe systems language from the Anomaly team (the OpenCode creators). This repo turns
-Blood into an engine you can learn from, hack on, and ship jam games with.
+**A small, friendly programming language — designed, built and tested from scratch in this repo.**
 
-> Blood is early pre-alpha (no compatibility promises before 1.0). This project pins
-> compiler `0.0.30` in `workspace.blood`; syntax may need nudges after Blood upgrades.
-> Run `blood rewrite --to X.Y.Z` (see `blood guide upgrading`) when that happens.
+Zwoz has everything a modern little language needs: variables, functions with closures,
+lists and dictionaries, loops, recursion, string handling, and a REPL — with clean errors
+that point at the offending line. The reference implementation is a tree-walking interpreter
+in pure Python (standard library only), so it runs anywhere Python 3.9+ runs.
+
+```zwoz
+// hello.zw
+fn greet(name) {
+  return "hello, " + name + "!";
+}
+
+for who in ["world", "Balikpapan", "every programmer"] {
+  print(greet(who));
+}
+```
 
 ## Quick start
 
-Install Blood (Linux/macOS), then clone and test:
+No dependencies — Python 3.9+ is all you need:
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
+# run straight from the repo checkout:
+PYTHONPATH=src python3 -m zwoz run examples/hello.zw
+PYTHONPATH=src python3 -m zwoz repl
 
-git clone https://github.com/Dev-zwoz/Blood-Engine && cd Blood-Engine
-blood test engine            # pure-core unit tests (no window, no GPU)
-blood run headless.main      # console demo: scripted input + bouncing balls
+# or install the `zwoz` command:
+pip install .
+zwoz run examples/fib.zw
+zwoz repl
 ```
 
-For the playable window demo you also need Blood's `ui` system libraries
-(Vulkan/`wgpu-native`, Wayland or XCB, HarfBuzz/FreeType/Fontconfig on Linux;
-Xcode Command Line Tools on macOS). Upstream lists the exact packages in the
-[Blood README](https://github.com/anomalyco/blood#native-apps). Then:
+## Language tour
 
-```sh
-blood pkg lock               # fetch the pinned `ui` packages on first run
-blood run native.main        # arrows/WASD move · Space pause · R reset · Esc quit
+### Values and variables
+
+```zwoz
+let age = 27;              // int
+let pi = 3.14159;          // float
+let name = "Ada";          // string (escapes: \n \t \\ \" \0)
+let admin = false;         // bool
+let nothing = nil;         // nil — the "no value" value
+
+let xs = [1, 2, 3];        // list
+let user = {"name": "Ada", "age": 27};   // dict
+
+age += 1;                  // assignment and compound ops: += -= *= /= %=
+xs[0] = 99;                // index assignment (negative indexes count from the end)
+user["admin"] = true;
 ```
 
-Want to just look at the game first? Open [`preview/index.html`](preview/index.html) —
-a browser mirror of the native demo (the engine itself is the Blood code in `engine/`).
+### Operators
 
-## What's inside
+Arithmetic `+ - * / % **` (power is right-associative: `2 ** 3 ** 2 == 512`),
+comparison `== != < <= > >=`, logic `&& || !` (short-circuiting). `/` is always
+float division (`7 / 2 == 3.5`). Strings concatenate with `+` and repeat with `*`;
+lists concatenate with `+` too. Only `false` and `nil` are falsey — `0` and `""` are truthy.
 
-| Path | What it is |
-| --- | --- |
-| [`engine/`](engine/) | The engine core as a pure-Blood library package (`caps: []`, no FFI). `blood test engine` runs anywhere Blood runs. |
-| [`examples/headless/`](examples/headless/) | Console demo of the full loop: scripted input → fixed steps → physics → printed positions. Deterministic. |
-| [`examples/native/`](examples/native/) | Playable demo: the same world drawn with Blood's GPU `ui.canvas`, real window + keyboard. |
-| [`preview/`](preview/) | Browser mirror of the native demo for instant try-outs / GitHub Pages. |
-| `workspace.blood` | Members + compiler pin (`0.0.30`). |
+### Functions and closures
 
-### Engine modules (`namespace engine.*`)
-
-- **`engine.math`** — `Vec2` (add/sub/scale/dot/len/normalized/rotate…), `Rect`
-  (edges, contains, intersects), sRGB `Color` (+ `rgb8`, named constants), `clamp_f32`/`lerp_f32`.
-- **`engine.input`** — keyboard + pointer state owned by the engine: held keys,
-  `was_pressed`/`was_released` edges, `axis()` for movement, `Char` keys. Backends feed it events.
-- **`engine.world`** — entities are plain `u64` ids (0 = invalid). Components: `Transform`,
-  `Velocity`, `Shape` (rect/circle), `Health`. Systems: `step_motion`, `bounce_in_bounds`,
-  `keep_in_bounds`, AABB `overlaps`, `damage`. No garbage collector, no allocation in the hot paths beyond iteration lists.
-- **`engine.clock`** — fixed-timestep accumulator: bank real frame time, get whole steps back
-  (frame time clamped to 250 ms so hitches can't spiral). Deterministic physics at any refresh rate.
-- **`engine.render`** — a camera (`world_to_screen`/`screen_to_world`) and a *recording*
-  renderer: `submit_world` turns entities into plain `DrawCmd` values. The core never
-  touches a GPU, so tests assert exact screen-space output; any backend (native `ui.canvas`,
-  terminal, Web) just plays the list back.
-- **`engine`** — an `Engine` facade bundling world+input+clock+renderer with a `frame(dt)` step.
-
-## Writing a game
-
-The whole loop, headless or windowed:
-
-```blood
-let e = engine.Engine.new(320.0, 240.0)
-let hero = e.world.spawn(
-    engine.world.Transform.at(engine.math.Vec2 { x: 160.0, y: 120.0 }),
-    engine.world.Velocity.constant(engine.math.Vec2.zero()),
-    .Some(engine.world.Shape.rect(24.0, 24.0, engine.math.GREEN)),
-)
-
-// every frame, after your backend collected events into e.input:
-let steps = e.frame(dt)                                   // fixed-step motion
-for _ in 0..steps {
-    engine.world.bounce_in_bounds(mut e.world, bounds)    // your systems go here
+```zwoz
+fn fib(n) {
+  if n < 2 { return n; }          // early return
+  return fib(n - 1) + fib(n - 2); // recursion just works
 }
-e.input.end_frame()                                       // clear key edges
 
-// render (records commands; your backend draws them):
-e.renderer.begin(engine.math.BLACK)
-engine.render.submit_world(mut e.renderer, e.world)
-for i in 0..e.renderer.len() { match e.renderer.at(i) { ... } }
+fn make_counter(start) {
+  let n = start;
+  return fn() { n += 1; return n; };   // closure captures n by reference
+}
+
+let counter = make_counter(10);
+print(counter(), counter());           // 11 12
 ```
 
-Game-specific systems are just functions over `World` — see `Sim.step` in
-[`examples/headless/main.blood`](examples/headless/main.blood) for scripted input, and
-[`examples/native/main.blood`](examples/native/main.blood) for keyboard steering,
-pause/reset, and painting the world with `ui.canvas`.
+Bare `return;` (or falling off the end) yields `nil`. Functions are values:
+pass them, return them, store them in lists.
 
-## Design decisions (v0.1)
+### Control flow
 
-- **Pure core, thin backends.** Everything testable lives in `engine/` with zero host
-  access. Windowing/GPU lives only in examples today; that's the seam where terminal
-  and Web backends attach later without touching game logic.
-- **Fixed timestep everywhere.** `engine.clock` + integer-exact test values (the demos
-  use `dt = 1/16`) keep simulations reproducible — handy for tests, replays, lockstep netcode.
-- **Recording renderer.** `DrawCmd` is data, so rendering is unit-testable and backend-agnostic.
-- **Honest simple physics.** AABB collision (circles use their bounding square), wall bounce
-  by clamping (overshoot is discarded, not reflected), entity slots retired rather than recycled.
-  Each simplification is documented at its definition and listed below as roadmap work.
+```zwoz
+if score >= 90 {
+  print("A");
+} else if score >= 80 {
+  print("B");
+} else {
+  print("keep going");
+}
 
-## Roadmap
+let i = 0;
+while i < 3 {
+  i += 1;
+}
 
-- [ ] Sprites/images and text rendering in the native backend (`ui` image slots)
-- [ ] Audio hookup via Blood's pure-Blood `audio` package (WAV decode/mix)
-- [ ] Terminal backend (`pkg/tui`) so games run over SSH
-- [ ] WebAssembly build (`ui.web`) — same core, browser backend
-- [ ] Entity slot recycling + archetype ECS when profiles say so
-- [ ] Exact circle collision (distance test) alongside AABB
-- [ ] Scene/level format (JSON via `@derive(std.Json)`) + a tiny tilemap example
-- [ ] 3D: `Vec3`/quaternion camera module, then a `gpu`-backed viewport demo
+for item in cart {          // lists, strings (chars), dicts (keys), range(...)
+  print(item);
+}
+
+for j in range(1, 4) {      // 1, 2, 3
+  if j == 2 { continue; }
+  print(j);
+}
+```
+
+Blocks `{ ... }` create scopes; `let` inside a block shadows outer names.
+
+### Builtins
+
+`print(...)`, `write(...)` (no newline), `len(x)`, `push(list, v)`, `pop(list)`,
+`type(x)`, `str(x)`, `int(x)`, `float(x)`, `input("prompt")`, `range(...)`,
+`abs(x)`, `min(...)`, `max(...)` (values or a single list), `args()` (script
+arguments after `--`), and `exit(code)`.
+
+## CLI
+
+```text
+zwoz run <file.zw> [-- args...]   run a program
+zwoz <file.zw> [-- args...]       shorthand for run
+zwoz check <file.zw>              parse only
+zwoz repl                         interactive interpreter (multiline aware)
+zwoz --version / --help
+```
+
+Exit codes: `0` ok · `2` usage · `65` lex/parse error · `66` file not found ·
+`70` runtime error (or whatever `exit(code)` requested). Errors look like:
+
+```text
+game.zw:4:10: ZwozRuntimeError: undefined variable 'score'
+```
+
+## Examples
+
+| File | Shows |
+| --- | --- |
+| [`examples/hello.zw`](examples/hello.zw) | variables, lists, `for` |
+| [`examples/fib.zw`](examples/fib.zw) | recursion + `while` |
+| [`examples/fizzbuzz.zw`](examples/fizzbuzz.zw) | `range`, `%`, else-if chains |
+| [`examples/lists.zw`](examples/lists.zw) | dicts, counting, `push`/`pop`, `len`/`max` |
+| [`examples/closures.zw`](examples/closures.zw) | closures capturing mutable state |
+
+## How it works
+
+```text
+source .zw ──▶ lexer ──▶ tokens ──▶ parser ──▶ AST ──▶ interpreter ──▶ output
+              (lexer.py)            (parser.py)        (interpreter.py)
+```
+
+- **`src/zwoz/lexer.py`** — tokenizer with positions, comments, string escapes.
+- **`src/zwoz/parser.py`** — recursive-descent parser encoding the precedence table.
+- **`src/zwoz/nodes.py`** — AST node definitions (every node carries line:col).
+- **`src/zwoz/interpreter.py`** — tree-walking evaluator: lexical environments,
+  closures, builtins, and type-aware equality (`1 == true` is `false`).
+- **`src/zwoz/cli.py`** — `run`/`check` commands and the multiline-aware REPL.
+- Full grammar: [`docs/grammar.md`](docs/grammar.md).
 
 ## Development
 
 ```sh
-blood test engine                 # engine unit tests (fast, headless)
-blood test headless               # deterministic end-to-end sim test
-blood check                       # type-check the whole workspace
-blood lint                        # style pass
-blood run headless.main           # console demo
-blood run native.main             # window demo (needs `ui` system libs)
+PYTHONPATH=src python3 -m unittest discover -s tests -v   # 61 tests
+PYTHONPATH=src python3 -m zwoz run examples/hello.zw
 ```
 
-New engine code belongs in `engine/` as `engine.<module>` with a sibling
-`<module>_tests.blood`. Keep the core pure: no `std.sys.*` host calls, no `ui`
-references — push platform needs into backends/examples.
+Lexer, parser, interpreter and CLI are each covered by their own test module
+in `tests/`. When you change the syntax, update `docs/grammar.md` too.
+
+## Roadmap
+
+- [ ] String interpolation (`"hi $name"`) and more string methods
+- [ ] Modules: `import "file.zw"` with namespacing
+- [ ] Bytecode compiler + VM (replace/augment the tree-walker, keep the front end)
+- [ ] A browser playground (compile Zwoz → JavaScript, or port the interpreter)
+- [ ] Self-hosting: write the interpreter in Zwoz itself
+- [ ] Package manager (`zwoz.toml`, like Cargo's manifest)
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Blood itself is MIT-licensed by Anomaly.
+MIT — see [LICENSE](LICENSE).
+
+---
+
+*History note: this repo previously held "Blood Engine", a game-engine experiment
+in the Blood language. The project pivoted to building a language of our own;
+the engine work remains in git history (commit `f88e622`).*

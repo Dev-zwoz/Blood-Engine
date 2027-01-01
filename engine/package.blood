@@ -1,8 +1,0 @@
-/// `engine`: the pure-Blood 2D game engine core — math, input, world (entities/components),
-/// fixed-step clock and a recording renderer. No FFI, no host access (`caps: []`): the same
-/// code runs in unit tests, headless simulations and the native-window example.
-Package {
-    name: "engine"
-    version: "0.1.0"
-    caps: []
-}
