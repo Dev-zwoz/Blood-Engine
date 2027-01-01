@@ -1,0 +1,21 @@
+// Modules: your own .zw files and the builtin standard library.
+// Run with: zwoz examples/modules.zw
+
+import "./lib.zw" as lib;
+import "math" as math;
+import "json" as json;
+
+print(lib.greet("zwoz"));       // hello, zwoz!
+print(lib.VERSION);             // 1.0.0
+print(lib.clamp(99, 0, 10));    // 10
+
+print(math.sqrt(144));                 // 12.0
+print(math.abs(-3) + math.floor(2.9)); // 5.0
+
+let data = json.loads("{\"name\": \"zwoz\", \"tags\": [\"fun\", \"tiny\"]}");
+print(data.name);
+print(data.tags.join(" + "));
+
+let saved = json.dumps({"ok": true, "n": 42});
+print(saved);
+print(json.loads(saved).ok);

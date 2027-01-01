@@ -1,0 +1,41 @@
+// Objects, classes, inheritance, and super.
+// Run with: zwoz examples/oop.zw
+
+class Animal {
+    fn init(name: string) {
+        self.name = name;
+    }
+
+    fn speak() {
+        return "...";
+    }
+
+    fn describe() {
+        return "${self.name} says ${self.speak()}";
+    }
+
+    fn str() {
+        return self.describe();
+    }
+}
+
+class Dog extends Animal {
+    fn speak() {
+        return "woof (parent sound: " + super.speak() + ")";
+    }
+}
+
+class Puppy extends Dog {
+    fn speak() {
+        return "yip! " + super.speak();
+    }
+}
+
+let rex = Dog("Rex");
+let bo = Puppy("Bo");
+
+print(rex);            // uses Animal.str()
+print(bo.describe());  // Bo says yip! woof (parent sound: ...)
+print(rex.name);       // field access
+rex.name = "Max";      // field assignment
+print(rex.name);

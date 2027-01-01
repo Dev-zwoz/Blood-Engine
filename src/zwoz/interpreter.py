@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import math
 import sys
+from pathlib import Path
 from typing import Callable, Iterable, TextIO
 
 from . import nodes
 from .errors import ZwozRuntimeError
+from .parser import parse
 from .parser import parse
 
 
@@ -30,6 +32,12 @@ class _BreakSignal(Exception):
 
 class _ContinueSignal(Exception):
     def __init__(self, node):
+        self.node = node
+
+
+class _ThrowSignal(Exception):
+    def __init__(self, value, node):
+        self.value = value
         self.node = node
 
 
@@ -66,14 +74,22 @@ def type_name(value) -> str:
         return "list"
     if isinstance(value, dict):
         return "dict"
-    if isinstance(value, (Closure, BuiltinFunction)):
+    if isinstance(value, Module):
+        return "module"
+    if isinstance(value, ClassVal):
+        return "class"
+    if isinstance(value, Instance):
+        return value.klass.name
+    if isinstance(value, SuperProxy):
+        return "super"
+    if isinstance(value, (Closure, BuiltinFunction, BoundMethod)):
         return "function"
     return type(value).__name__
 
 
 def values_equal(a, b) -> bool:
     """Deep, type-aware equality (`1 == true` is false, `1 == 1.0` is true)."""
-    if isinstance(a, (Closure, BuiltinFunction)) or isinstance(b, (Closure, BuiltinFunction)):
+    if isinstance(a, (Closure, BuiltinFunction, BoundMethod, Module, ClassVal, Instance, SuperProxy)) or isinstance(b, (Closure, BuiltinFunction, BoundMethod, Module, ClassVal, Instance, SuperProxy)):
         return a is b
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
@@ -121,6 +137,16 @@ def stringify(value, nested: bool = False) -> str:
             for key, item in value.items()
         )
         return "{" + items + "}"
+    if isinstance(value, Module):
+        return f"<module {value.name}>"
+    if isinstance(value, ClassVal):
+        return f"<class {value.name}>"
+    if isinstance(value, Instance):
+        return f"<{value.klass.name} instance>"
+    if isinstance(value, BoundMethod):
+        return f"<bound method {value.closure.name or 'anonymous'}>"
+    if isinstance(value, SuperProxy):
+        return "<super>"
     if isinstance(value, Closure):
         return f"<fn {value.name or 'anonymous'}>"
     if isinstance(value, BuiltinFunction):
@@ -135,10 +161,15 @@ class Environment:
 
     def __init__(self, parent: "Environment | None" = None):
         self.vars: dict[str, object] = {}
+        self.consts: set[str] = set()
         self.parent = parent
 
-    def define(self, name: str, value) -> None:
+    def define(self, name: str, value, const: bool = False) -> None:
         self.vars[name] = value
+        if const:
+            self.consts.add(name)
+        else:
+            self.consts.discard(name)
 
     def get(self, name: str, node=None):
         env: Environment | None = self
@@ -156,6 +187,12 @@ class Environment:
         env: Environment | None = self
         while env is not None:
             if name in env.vars:
+                if name in env.consts:
+                    raise ZwozRuntimeError(
+                        f"cannot assign to constant '{name}'",
+                        getattr(node, "line", None),
+                        getattr(node, "col", None),
+                    )
                 env.vars[name] = value
                 return
             env = env.parent
@@ -167,11 +204,21 @@ class Environment:
 
 
 class Closure:
-    def __init__(self, name, params, body, env: Environment):
+    def __init__(
+        self,
+        name,
+        params,
+        body,
+        env: Environment,
+        param_types=None,
+        return_type=None,
+    ):
         self.name = name  # str | None
         self.params = params  # list[str]
         self.body = body  # Block node
         self.env = env  # defining environment (captured)
+        self.param_types = list(param_types) if param_types else []
+        self.return_type = return_type  # str | None
 
 
 class BuiltinFunction:
@@ -181,9 +228,66 @@ class BuiltinFunction:
         self.func = func
 
 
+class Module:
+    """An imported Zwoz file (or builtin stdlib module). Attributes are its globals."""
+
+    def __init__(self, name: str, env: Environment | None = None, attrs: dict | None = None):
+        self.name = name
+        self._env = env
+        self._attrs: dict = attrs if attrs is not None else {}
+
+    @property
+    def attrs(self) -> dict:
+        return self._env.vars if self._env is not None else self._attrs
+
+
+class ClassVal:
+    """A Zwoz class: a name, an optional superclass, and named method closures."""
+
+    def __init__(self, name: str, superclass, methods: dict):
+        self.name = name
+        self.superclass = superclass  # ClassVal | None
+        self.methods = methods  # dict[str, Closure]
+
+
+class Instance:
+    """An object created from a ClassVal, with its own fields dict."""
+
+    def __init__(self, klass: ClassVal):
+        self.klass = klass
+        self.fields: dict = {}
+
+
+class BoundMethod:
+    """A method closure bound to an instance (defines `self`/`super` when called)."""
+
+    def __init__(self, instance: Instance, closure: Closure, defining_class):
+        self.instance = instance
+        self.closure = closure
+        self.defining_class = defining_class  # ClassVal where the method was found
+
+
+class SuperProxy:
+    """What `super` evaluates to inside a method: search starts at `start_class`."""
+
+    def __init__(self, instance: Instance, start_class):
+        self.instance = instance
+        self.start_class = start_class  # ClassVal | None
+
+
 # -- interpreter ------------------------------------------------------------------
 
 _COMPOUND_OPS = {"+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%"}
+
+STRING_METHODS = {
+    "upper", "lower", "trim", "strip", "title", "capitalize", "reverse",
+    "split", "join", "replace", "starts_with", "ends_with", "contains", "find",
+}
+
+LIST_METHODS = {
+    "append", "push", "pop", "map", "filter", "reduce",
+    "contains", "includes", "index", "join", "reverse", "sort",
+}
 
 
 class Interpreter:
@@ -192,10 +296,16 @@ class Interpreter:
         output: TextIO | None = None,
         input_provider: Callable[[str], str | None] | None = None,
         script_args: Iterable[str] | None = None,
+        source_dir=None,
     ):
         self.output: TextIO = output if output is not None else sys.stdout
         self._input_provider = input_provider
         self.script_args = list(script_args) if script_args is not None else []
+        self.source_dir: Path = (
+            Path(source_dir).resolve() if source_dir is not None else Path.cwd()
+        )
+        self._module_cache: dict[str, Module] = {}
+        self._dir_stack: list[Path] = []
         self.globals = self._make_globals()
         if sys.getrecursionlimit() < 10000:
             sys.setrecursionlimit(10000)
@@ -208,13 +318,31 @@ class Interpreter:
             getattr(node, "col", None),
         )
 
+    def _display(self, value) -> str:
+        """Top-level formatting for print/str: honors a class `str` method if defined."""
+        if isinstance(value, Instance):
+            found = self._find_method(value.klass, "str")
+            if found is not None:
+                closure, defining = found
+                result = self._call_closure(
+                    closure, [], None, bound_instance=value, defining_class=defining
+                )
+                if isinstance(result, str):
+                    return result
+                if result is not value:
+                    return stringify(result)
+        return stringify(value)
+
     # -- entry points -----------------------------------------------------------
     def execute(self, program: nodes.Program):
         """Run a whole program in the global scope; returns the last expression value."""
+        return self._execute_statements(program.statements, self.globals)
+
+    def _execute_statements(self, statements, env: Environment):
         try:
             result = None
-            for statement in program.statements:
-                result = self.execute_statement(statement, self.globals)
+            for statement in statements:
+                result = self.execute_statement(statement, env)
             return result
         except _ReturnSignal as signal:
             self._error("'return' outside a function", signal.node)
@@ -222,6 +350,8 @@ class Interpreter:
             self._error("'break' outside a loop", signal.node)
         except _ContinueSignal as signal:
             self._error("'continue' outside a loop", signal.node)
+        except _ThrowSignal as signal:
+            self._error(f"uncaught throw: {self._display(signal.value)}", signal.node)
 
     def execute_statement(self, statement, env: Environment):
         """Run one statement; returns its value for expression statements (REPL aid)."""
@@ -245,6 +375,17 @@ class Interpreter:
                 rhs = self._eval(stmt.value, env)
                 value = self._binary(_COMPOUND_OPS[stmt.op], current, rhs, stmt)
             env.assign(name, value, stmt.target)
+            return None
+
+        if isinstance(stmt.target, nodes.Member):
+            obj = self._eval(stmt.target.obj, env)
+            if stmt.op == "=":
+                value = self._eval(stmt.value, env)
+            else:
+                current = self._get_member(obj, stmt.target.name, stmt.target)
+                rhs = self._eval(stmt.value, env)
+                value = self._binary(_COMPOUND_OPS[stmt.op], current, rhs, stmt)
+            self._member_set(obj, stmt.target.name, value, stmt)
             return None
 
         # Index target
@@ -302,7 +443,7 @@ class Interpreter:
         return None
 
     def _exec_fn_decl(self, stmt: nodes.FnDecl, env: Environment):
-        env.define(stmt.name, Closure(stmt.name, stmt.params, stmt.body, env))
+        env.define(stmt.name, Closure(stmt.name, stmt.params, stmt.body, env, stmt.param_types, stmt.return_type))
         return None
 
     def _exec_return(self, stmt: nodes.Return, env: Environment):
@@ -314,6 +455,72 @@ class Interpreter:
 
     def _exec_continue(self, stmt: nodes.Continue, env: Environment):
         raise _ContinueSignal(stmt)
+
+    def _exec_const(self, stmt: nodes.ConstDecl, env: Environment):
+        env.define(stmt.name, self._eval(stmt.value, env), const=True)
+        return None
+
+    def _exec_throw(self, stmt: nodes.Throw, env: Environment):
+        raise _ThrowSignal(self._eval(stmt.value, env), stmt)
+
+    def _exec_catch(self, stmt: nodes.Try, env: Environment, value):
+        catch_env = Environment(parent=env)
+        if stmt.catch_name:
+            catch_env.define(stmt.catch_name, value)
+        self._exec_block(stmt.catch_body, catch_env, new_scope=True)
+
+    def _exec_try(self, stmt: nodes.Try, env: Environment):
+        try:
+            try:
+                self._exec_block(stmt.body, env, new_scope=True)
+            except _ThrowSignal as signal:
+                if stmt.catch_body is None:
+                    raise
+                self._exec_catch(stmt, env, signal.value)
+            except ZwozRuntimeError as exc:
+                if stmt.catch_body is None:
+                    raise
+                self._exec_catch(
+                    stmt,
+                    env,
+                    {
+                        "message": exc.message,
+                        "type": type(exc).__name__,
+                        "line": exc.line,
+                        "col": exc.col,
+                    },
+                )
+        finally:
+            if stmt.finally_body is not None:
+                self._exec_block(stmt.finally_body, env, new_scope=True)
+        return None
+
+    def _exec_class(self, stmt: nodes.ClassDecl, env: Environment):
+        superclass = None
+        if stmt.superclass is not None:
+            superclass = self._eval(stmt.superclass, env)
+            if not isinstance(superclass, ClassVal):
+                self._error(
+                    f"superclass of {stmt.name} must be a class, got {type_name(superclass)}",
+                    stmt,
+                )
+        methods = {
+            method.name: Closure(
+                method.name,
+                method.params,
+                method.body,
+                env,
+                method.param_types,
+                method.return_type,
+            )
+            for method in stmt.methods
+        }
+        env.define(stmt.name, ClassVal(stmt.name, superclass, methods))
+        return None
+
+    def _exec_import(self, stmt: nodes.Import, env: Environment):
+        env.define(stmt.alias, self._load_module(stmt.path, stmt))
+        return None
 
     _statement_handlers = {
         nodes.Let: _exec_let,
@@ -327,6 +534,11 @@ class Interpreter:
         nodes.Return: _exec_return,
         nodes.Break: _exec_break,
         nodes.Continue: _exec_continue,
+        nodes.ConstDecl: _exec_const,
+        nodes.Import: _exec_import,
+        nodes.Try: _exec_try,
+        nodes.Throw: _exec_throw,
+        nodes.ClassDecl: _exec_class,
     }
 
     def _exec_block(self, block: nodes.Block, env: Environment, new_scope: bool = True):
@@ -407,7 +619,42 @@ class Interpreter:
         return result
 
     def _eval_func(self, node: nodes.FuncExpr, env: Environment):
-        return Closure(None, node.params, node.body, env)
+        return Closure(None, node.params, node.body, env, node.param_types, node.return_type)
+
+    def _eval_member(self, node: nodes.Member, env: Environment):
+        return self._get_member(self._eval(node.obj, env), node.name, node)
+
+    def _eval_super(self, node: nodes.Super, env: Environment):
+        try:
+            return env.get("super", node)
+        except ZwozRuntimeError:
+            self._error("'super' used outside a method", node)
+
+    def _eval_ternary(self, node: nodes.Ternary, env: Environment):
+        if is_truthy(self._eval(node.condition, env)):
+            return self._eval(node.then_expr, env)
+        return self._eval(node.else_expr, env)
+
+    def _eval_string_interp(self, node: nodes.StringInterp, env: Environment):
+        pieces = []
+        for part in node.parts:
+            if isinstance(part, nodes.Literal):
+                pieces.append(part.value)
+            else:
+                pieces.append(self._display(self._eval(part, env)))
+        return "".join(pieces)
+
+    def _eval_list_comp(self, node: nodes.ListComp, env: Environment):
+        result = []
+        for item in self._iterate(self._eval(node.iterable, env), node):
+            loop_env = Environment(parent=env)
+            loop_env.define(node.var, item)
+            if node.condition is not None and not is_truthy(
+                self._eval(node.condition, loop_env)
+            ):
+                continue
+            result.append(self._eval(node.expr, loop_env))
+        return result
 
     _expr_handlers = {
         nodes.Literal: _eval_literal,
@@ -420,6 +667,11 @@ class Interpreter:
         nodes.ListLit: _eval_list,
         nodes.DictLit: _eval_dict,
         nodes.FuncExpr: _eval_func,
+        nodes.Member: _eval_member,
+        nodes.Super: _eval_super,
+        nodes.Ternary: _eval_ternary,
+        nodes.StringInterp: _eval_string_interp,
+        nodes.ListComp: _eval_list_comp,
     }
 
     # -- operations -------------------------------------------------------------
@@ -547,10 +799,256 @@ class Interpreter:
             self._error("strings are immutable", node)
         self._error(f"{type_name(obj)} does not support index assignment", node)
 
+    # -- member access --------------------------------------------------------------
+    def _get_member(self, obj, name: str, node):
+        if isinstance(obj, Module):
+            if name in obj.attrs:
+                return obj.attrs[name]
+            self._error(f"module '{obj.name}' has no attribute '{name}'", node)
+        if isinstance(obj, Instance):
+            if name in obj.fields:
+                return obj.fields[name]
+            found = self._find_method(obj.klass, name)
+            if found is not None:
+                closure, defining = found
+                return BoundMethod(obj, closure, defining)
+            self._error(f"{obj.klass.name} object has no attribute '{name}'", node)
+        if isinstance(obj, SuperProxy):
+            if obj.start_class is None:
+                self._error("'super' used in a class with no superclass", node)
+            if name in obj.instance.fields:
+                return obj.instance.fields[name]
+            found = self._find_method(obj.start_class, name)
+            if found is not None:
+                closure, defining = found
+                return BoundMethod(obj.instance, closure, defining)
+            self._error(f"superclass has no attribute '{name}'", node)
+        if isinstance(obj, ClassVal):
+            found = self._find_method(obj, name)
+            if found is not None:
+                return found[0]
+            self._error(f"class {obj.name} has no attribute '{name}'", node)
+        if isinstance(obj, dict):
+            if name in obj:
+                return obj[name]
+            self._error(f"dictionary has no key {stringify(name, nested=True)}", node)
+        if isinstance(obj, str):
+            if name in STRING_METHODS:
+                return BuiltinFunction(
+                    name,
+                    lambda interp, args, nd, _obj=obj, _name=name: interp._call_string_method(
+                        _obj, _name, args, nd
+                    ),
+                )
+            self._error(f"string object has no attribute '{name}'", node)
+        if isinstance(obj, list):
+            if name in LIST_METHODS:
+                return BuiltinFunction(
+                    name,
+                    lambda interp, args, nd, _obj=obj, _name=name: interp._call_list_method(
+                        _obj, _name, args, nd
+                    ),
+                )
+            self._error(f"list object has no attribute '{name}'", node)
+        self._error(f"{type_name(obj)} has no attribute '{name}'", node)
+
+    def _member_set(self, obj, name: str, value, node):
+        if isinstance(obj, Module):
+            obj.attrs[name] = value
+            return
+        if isinstance(obj, Instance):
+            obj.fields[name] = value
+            return
+        if isinstance(obj, SuperProxy):
+            obj.instance.fields[name] = value
+            return
+        if isinstance(obj, dict):
+            obj[name] = value
+            return
+        self._error(f"{type_name(obj)} does not support attribute assignment", node)
+
+    def _string_method_arg(self, args, node, method):
+        self._arity(method, args, 1, 1, node)
+        if not isinstance(args[0], str):
+            self._error(
+                f"{method}() expects a string, got {type_name(args[0])}", node
+            )
+        return args[0]
+
+    def _call_string_method(self, text: str, method: str, args: list, node):
+        if method in ("upper", "lower", "trim", "strip", "title", "capitalize", "reverse"):
+            self._arity(method, args, 0, 0, node)
+            if method == "upper":
+                return text.upper()
+            if method == "lower":
+                return text.lower()
+            if method in ("trim", "strip"):
+                return text.strip()
+            if method == "title":
+                return text.title()
+            if method == "capitalize":
+                return text.capitalize()
+            return text[::-1]
+        if method == "split":
+            sep = self._string_method_arg(args, node, method)
+            if sep == "":
+                self._error("split() separator cannot be empty", node)
+            return text.split(sep)
+        if method == "join":
+            self._arity(method, args, 1, 1, node)
+            if not isinstance(args[0], list):
+                self._error(f"join() expects a list, got {type_name(args[0])}", node)
+            return text.join(self._display(item) for item in args[0])
+        if method in ("starts_with", "ends_with", "contains"):
+            needle = self._string_method_arg(args, node, method)
+            if method == "starts_with":
+                return text.startswith(needle)
+            if method == "ends_with":
+                return text.endswith(needle)
+            return needle in text
+        if method == "replace":
+            self._arity(method, args, 2, 2, node)
+            old = self._string_method_arg(args[:1], node, method)
+            new = self._string_method_arg(args[1:], node, method)
+            return text.replace(old, new)
+        if method == "find":
+            needle = self._string_method_arg(args, node, method)
+            return text.find(needle)
+        self._error(f"string has no method '{method}'", node)  # unreachable
+
+    def _call_list_method(self, items: list, method: str, args: list, node):
+        if method in ("append", "push"):
+            self._arity(method, args, 1, 1, node)
+            items.append(args[0])
+            return items
+        if method == "pop":
+            self._arity(method, args, 0, 0, node)
+            if not items:
+                self._error("pop() from an empty list", node)
+            return items.pop()
+        if method == "map":
+            self._arity(method, args, 1, 1, node)
+            return [self.call_value(args[0], [item], node) for item in items]
+        if method == "filter":
+            self._arity(method, args, 1, 1, node)
+            return [
+                item
+                for item in items
+                if is_truthy(self.call_value(args[0], [item], node))
+            ]
+        if method == "reduce":
+            self._arity(method, args, 1, 2, node)
+            if len(args) == 2:
+                acc, rest = args[1], list(items)
+            elif items:
+                acc, rest = items[0], list(items[1:])
+            else:
+                self._error("reduce() of an empty list with no initial value", node)
+            for item in rest:
+                acc = self.call_value(args[0], [acc, item], node)
+            return acc
+        if method in ("contains", "includes"):
+            self._arity(method, args, 1, 1, node)
+            return any(values_equal(item, args[0]) for item in items)
+        if method == "index":
+            self._arity(method, args, 1, 1, node)
+            for i, item in enumerate(items):
+                if values_equal(item, args[0]):
+                    return i
+            return -1
+        if method == "join":
+            self._arity(method, args, 0, 1, node)
+            sep = ""
+            if args:
+                if not isinstance(args[0], str):
+                    self._error(
+                        f"join() separator must be a string, got {type_name(args[0])}", node
+                    )
+                sep = args[0]
+            return sep.join(self._display(item) for item in items)
+        if method == "reverse":
+            self._arity(method, args, 0, 0, node)
+            return list(reversed(items))
+        if method == "sort":
+            self._arity(method, args, 0, 0, node)
+            if all(is_number(item) for item in items) or all(
+                isinstance(item, str) for item in items
+            ):
+                return sorted(items)
+            self._error("sort() requires all numbers or all strings", node)
+        self._error(f"list has no method '{method}'", node)  # unreachable
+
+    # -- module loading ---------------------------------------------------------------
+    def _builtin_module(self, name: str):
+        from .stdlib import make_builtin_module
+
+        return make_builtin_module(name, self)
+
+    def _load_module(self, path: str, node) -> Module:
+        builtin_names = {"math", "json", "time", "random", "fs"}
+        if (
+            "/" not in path
+            and "\\" not in path
+            and not path.endswith(".zw")
+            and path in builtin_names
+        ):
+            module = self._builtin_module(path)
+            if module is not None:
+                return module
+
+        base = self._dir_stack[-1] if self._dir_stack else self.source_dir
+        raw = Path(path)
+        candidates = [raw if raw.is_absolute() else base / raw]
+        if raw.suffix != ".zw":
+            candidates.append(Path(str(candidates[0]) + ".zw"))
+        resolved = None
+        for candidate in candidates:
+            if candidate.is_file():
+                resolved = candidate.resolve()
+                break
+        if resolved is None:
+            self._error(f"cannot find module '{path}' (looked in {base})", node)
+
+        cache_key = str(resolved)
+        if cache_key in self._module_cache:
+            return self._module_cache[cache_key]
+
+        try:
+            source = resolved.read_text(encoding="utf-8")
+        except OSError as exc:
+            self._error(f"cannot read module '{path}': {exc}", node)
+        try:
+            program = parse(source)
+        except ZwozRuntimeError:
+            raise
+        except Exception as exc:  # LexError / ParseError from the module file
+            from .errors import ZwozError
+
+            if isinstance(exc, ZwozError):
+                self._error(f"in module {resolved}: {exc.message}", node)
+            raise
+
+        module_env = Environment(parent=self.globals)
+        module = Module(resolved.stem, env=module_env)
+        self._module_cache[cache_key] = module
+        self._dir_stack.append(resolved.parent)
+        try:
+            self._execute_statements(program.statements, module_env)
+        except ZwozRuntimeError:
+            self._module_cache.pop(cache_key, None)
+            raise
+        finally:
+            self._dir_stack.pop()
+        return module
+
     # -- calls --------------------------------------------------------------------
     def call_value(self, callee, args: list, node):
         if isinstance(callee, Closure):
             return self._call_closure(callee, args, node)
+        if isinstance(callee, BoundMethod):
+            return self._call_bound_method(callee, args, node)
+        if isinstance(callee, ClassVal):
+            return self._call_class(callee, args, node)
         if isinstance(callee, BuiltinFunction):
             try:
                 return callee.func(self, args, node)
@@ -558,7 +1056,68 @@ class Interpreter:
                 self._error(str(exc) or "numeric error", node)
         self._error(f"{type_name(callee)} is not callable", node)
 
-    def _call_closure(self, closure: Closure, args: list, node):
+    def _find_method(self, klass, name: str):
+        """Return (closure, defining_class) for `name` in the class chain, or None."""
+        current = klass
+        while current is not None:
+            if name in current.methods:
+                return current.methods[name], current
+            current = current.superclass
+        return None
+
+    def _is_instance_of(self, value, klass) -> bool:
+        if not isinstance(value, Instance):
+            return False
+        current = value.klass
+        while current is not None:
+            if current is klass:
+                return True
+            current = current.superclass
+        return False
+
+    def _resolve_class_type(self, expected: str, node, env: Environment) -> ClassVal:
+        parts = expected.split(".")
+        lookup_env = env if env is not None else self.globals
+        try:
+            target = lookup_env.get(parts[0], node)
+        except ZwozRuntimeError:
+            self._error(f"unknown type '{expected}'", node)
+        for part in parts[1:]:
+            target = self._get_member(target, part, node)
+        if not isinstance(target, ClassVal):
+            self._error(f"'{expected}' is not a class", node)
+        return target
+
+    def _check_type(self, value, expected, node, env: Environment) -> None:
+        if expected is None or expected == "any":
+            return
+        if expected == "int":
+            ok = isinstance(value, int) and not isinstance(value, bool)
+        elif expected == "float":
+            ok = is_number(value)
+        elif expected == "string":
+            ok = isinstance(value, str)
+        elif expected == "bool":
+            ok = isinstance(value, bool)
+        elif expected == "nil":
+            ok = value is None
+        elif expected == "list":
+            ok = isinstance(value, list)
+        elif expected == "dict":
+            ok = isinstance(value, dict)
+        elif expected == "function":
+            ok = isinstance(value, (Closure, BuiltinFunction, BoundMethod, ClassVal))
+        else:
+            klass = self._resolve_class_type(expected, node, env)
+            ok = self._is_instance_of(value, klass)
+        if not ok:
+            self._error(
+                f"type mismatch: expected {expected}, got {type_name(value)}", node
+            )
+
+    def _call_closure(
+        self, closure: Closure, args: list, node, bound_instance=None, defining_class=None
+    ):
         if len(args) != len(closure.params):
             name = closure.name or "anonymous function"
             self._error(
@@ -566,18 +1125,55 @@ class Interpreter:
                 node,
             )
         env = Environment(parent=closure.env)
-        for param, arg in zip(closure.params, args):
+        if bound_instance is not None:
+            env.define("self", bound_instance)
+            if defining_class is not None:
+                env.define(
+                    "super", SuperProxy(bound_instance, defining_class.superclass)
+                )
+        for index, (param, arg) in enumerate(zip(closure.params, args)):
+            expected = closure.param_types[index] if index < len(closure.param_types) else None
+            self._check_type(arg, expected, node, closure.env)
             env.define(param, arg)
         try:
             for statement in closure.body.statements:
                 self.execute_statement(statement, env)
         except _ReturnSignal as signal:
+            self._check_type(signal.value, closure.return_type, signal.node, closure.env)
             return signal.value
         except _BreakSignal as signal:
             self._error("'break' outside a loop", signal.node)
         except _ContinueSignal as signal:
             self._error("'continue' outside a loop", signal.node)
+        self._check_type(None, closure.return_type, node, closure.env)
         return None
+
+    def _call_bound_method(self, bound: BoundMethod, args: list, node):
+        return self._call_closure(
+            bound.closure,
+            args,
+            node,
+            bound_instance=bound.instance,
+            defining_class=bound.defining_class,
+        )
+
+    def _call_class(self, klass: ClassVal, args: list, node):
+        instance = Instance(klass)
+        found = self._find_method(klass, "init")
+        if found is not None:
+            closure, defining = found
+            self._call_closure(
+                closure,
+                args,
+                node,
+                bound_instance=instance,
+                defining_class=defining,
+            )
+        elif args:
+            self._error(
+                f"{klass.name} constructor expects 0 argument(s), got {len(args)}", node
+            )
+        return instance
 
     # -- input ----------------------------------------------------------------------
     def _read_line(self, prompt: str) -> str:
@@ -624,12 +1220,12 @@ class Interpreter:
 
         @builtin("print")
         def _print(interp, args, node):
-            interp.output.write(" ".join(stringify(arg) for arg in args) + "\n")
+            interp.output.write(" ".join(interp._display(arg) for arg in args) + "\n")
             return None
 
         @builtin("write")
         def _write(interp, args, node):
-            interp.output.write(" ".join(stringify(arg) for arg in args))
+            interp.output.write(" ".join(interp._display(arg) for arg in args))
             return None
 
         @builtin("len")
@@ -665,7 +1261,7 @@ class Interpreter:
         @builtin("str")
         def _str(interp, args, node):
             interp._arity("str", args, 1, 1, node)
-            return stringify(args[0])
+            return interp._display(args[0])
 
         @builtin("int")
         def _int(interp, args, node):
@@ -755,6 +1351,37 @@ class Interpreter:
                     )
                 code = args[0]
             raise ExitSignal(code)
+
+        @builtin("keys")
+        def _keys(interp, args, node):
+            interp._arity("keys", args, 1, 1, node)
+            if not isinstance(args[0], dict):
+                interp._error(f"keys() expects a dict, got {type_name(args[0])}", node)
+            return list(args[0].keys())
+
+        @builtin("values")
+        def _values(interp, args, node):
+            interp._arity("values", args, 1, 1, node)
+            if not isinstance(args[0], dict):
+                interp._error(f"values() expects a dict, got {type_name(args[0])}", node)
+            return list(args[0].values())
+
+        @builtin("items")
+        def _items(interp, args, node):
+            interp._arity("items", args, 1, 1, node)
+            if not isinstance(args[0], dict):
+                interp._error(f"items() expects a dict, got {type_name(args[0])}", node)
+            return [[key, value] for key, value in args[0].items()]
+
+        @builtin("assert")
+        def _assert(interp, args, node):
+            interp._arity("assert", args, 1, 2, node)
+            if not is_truthy(args[0]):
+                message = "assertion failed"
+                if len(args) > 1:
+                    message += ": " + interp._display(args[1])
+                interp._error(message, node)
+            return None
 
         return env
 

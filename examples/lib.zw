@@ -1,0 +1,14 @@
+// A tiny library module, imported by modules.zw.
+// Its top-level code runs once on first import.
+
+const VERSION = "1.0.0";
+
+fn greet(name: string) -> string {
+    return "hello, ${name}!";
+}
+
+fn clamp(x: int, low: int, high: int) -> int {
+    if x < low { return low; }
+    if x > high { return high; }
+    return x;
+}

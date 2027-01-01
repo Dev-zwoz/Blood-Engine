@@ -1,0 +1,34 @@
+// Exceptions: throw values, catch them, always run finally.
+// Run with: zwoz examples/exceptions.zw
+
+fn divide(a, b) {
+    if b == 0 {
+        throw "cannot divide by zero";
+    }
+    return a / b;
+}
+
+print(divide(10, 2));
+
+try {
+    print(divide(1, 0));
+} catch e {
+    print("caught: " + e);
+} finally {
+    print("finally always runs");
+}
+
+// Runtime errors are catchable too — e is a dict describing the error.
+try {
+    let xs = [1, 2];
+    print(xs[99]);
+} catch e {
+    print("runtime error: " + e.message);
+}
+
+// throw can carry any value, including structured data.
+try {
+    throw {"code": 404, "message": "not found"};
+} catch err {
+    print("code ${err.code}: ${err.message}");
+}

@@ -29,6 +29,16 @@ class TokenType(Enum):
     TRUE = auto()
     FALSE = auto()
     NIL = auto()
+    CONST = auto()
+    CLASS = auto()
+    EXTENDS = auto()
+    IMPORT = auto()
+    AS = auto()
+    TRY = auto()
+    CATCH = auto()
+    FINALLY = auto()
+    THROW = auto()
+    SUPER = auto()
 
     # Operators
     PLUS = auto()
@@ -63,6 +73,9 @@ class TokenType(Enum):
     COMMA = auto()
     COLON = auto()
     SEMICOLON = auto()
+    QUESTION = auto()  # ?
+    DOT = auto()  # . (member access)
+    ARROW = auto()  # -> (return-type annotation)
 
     EOF = auto()
 
@@ -81,6 +94,16 @@ KEYWORDS = {
     "true": TokenType.TRUE,
     "false": TokenType.FALSE,
     "nil": TokenType.NIL,
+    "const": TokenType.CONST,
+    "class": TokenType.CLASS,
+    "extends": TokenType.EXTENDS,
+    "import": TokenType.IMPORT,
+    "as": TokenType.AS,
+    "try": TokenType.TRY,
+    "catch": TokenType.CATCH,
+    "finally": TokenType.FINALLY,
+    "throw": TokenType.THROW,
+    "super": TokenType.SUPER,
 }
 
 
@@ -106,6 +129,7 @@ _ESCAPES = {
 }
 
 _MULTI_CHAR_OPS = [
+    ("->", TokenType.ARROW),
     ("**", TokenType.POWER),
     ("==", TokenType.EQUAL_EQUAL),
     ("!=", TokenType.BANG_EQUAL),
@@ -139,6 +163,8 @@ _SINGLE_CHAR_OPS = {
     ",": TokenType.COMMA,
     ":": TokenType.COLON,
     ";": TokenType.SEMICOLON,
+    "?": TokenType.QUESTION,
+    ".": TokenType.DOT,
 }
 
 
@@ -251,8 +277,22 @@ class Lexer:
         return Token(KEYWORDS.get(text, TokenType.IDENT), text, line, col)
 
     def _string(self, line: int, col: int) -> Token:
+        """Scan a string literal, honoring escapes and $ interpolation.
+
+        Plain strings yield a `str` value. Strings containing `$name` or
+        `${expr}` yield a list of parts: ("lit", text) and
+        ("expr", source, line, col) — the parser turns those into code.
+        `$$` is a literal dollar sign.
+        """
         self._advance()  # opening quote
+        parts: list[tuple] = []
         chars: list[str] = []
+
+        def flush_literal():
+            if chars:
+                parts.append(("lit", "".join(chars)))
+                chars.clear()
+
         while True:
             ch = self._peek()
             if ch == "\0" or ch == "\n":
@@ -269,10 +309,76 @@ class Lexer:
                     self._error(f"invalid escape '\\{esc}'")
                 chars.append(_ESCAPES[esc])
                 self._advance()
-            else:
-                chars.append(ch)
+                continue
+            if ch == "$":
+                nxt = self._peek(1)
+                if nxt == "$":
+                    self._advance()
+                    self._advance()
+                    chars.append("$")
+                    continue
+                if nxt == "{":
+                    flush_literal()
+                    expr_line, expr_col = self.line, self.col + 2
+                    self._advance()  # $
+                    self._advance()  # {
+                    parts.append(("expr", self._capture_interpolation(line, col), expr_line, expr_col))
+                    continue
+                if nxt == "_" or nxt.isalpha():
+                    flush_literal()
+                    expr_line, expr_col = self.line, self.col + 1
+                    self._advance()  # $
+                    start = self.pos
+                    while self._peek() == "_" or self._peek().isalnum():
+                        self._advance()
+                    parts.append(("expr", self.source[start : self.pos], expr_line, expr_col))
+                    continue
+                chars.append("$")
                 self._advance()
-        return Token(TokenType.STRING, "".join(chars), line, col)
+                continue
+            chars.append(ch)
+            self._advance()
+
+        flush_literal()
+        if any(part[0] == "expr" for part in parts):
+            return Token(TokenType.STRING, parts, line, col)
+        return Token(TokenType.STRING, "".join(part[1] for part in parts), line, col)
+
+    def _capture_interpolation(self, line: int, col: int) -> str:
+        """Capture raw `${...}` source up to the matching close brace."""
+        depth = 1
+        chars: list[str] = []
+        while True:
+            ch = self._peek()
+            if ch == "\0" or ch == "\n":
+                self._error("unterminated string interpolation", line, col)
+            if ch == '"':
+                # Copy a nested string verbatim (its own interpolation is
+                # handled when the snippet is parsed later).
+                chars.append(self._advance())
+                while True:
+                    inner = self._peek()
+                    if inner == "\0" or inner == "\n":
+                        self._error("unterminated string in interpolation", line, col)
+                    chars.append(self._advance())
+                    if inner == "\\":
+                        if self._peek() not in ("\0", "\n"):
+                            chars.append(self._advance())
+                    elif inner == '"':
+                        break
+                continue
+            if ch == "{":
+                depth += 1
+                chars.append(self._advance())
+                continue
+            if ch == "}":
+                depth -= 1
+                self._advance()
+                if depth == 0:
+                    return "".join(chars)
+                chars.append("}")
+                continue
+            chars.append(self._advance())
 
     def _operator(self, line: int, col: int) -> Token:
         for text, token_type in _MULTI_CHAR_OPS:

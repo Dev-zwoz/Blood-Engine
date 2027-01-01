@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import TextIO
 
 from . import __version__
@@ -25,6 +26,8 @@ Usage:
   zwoz run <file.zw> [-- args...]   run a program (args available via args())
   zwoz <file.zw> [-- args...]       shorthand for `run`
   zwoz check <file.zw>              parse only; report syntax errors
+  zwoz test [dir]                   run *_test.zw / test_*.zw files under dir (default: .)
+  zwoz init [dir]                   scaffold a new project with a main.zw
   zwoz repl                         interactive interpreter
   zwoz --version                    print the version
   zwoz --help                       show this help
@@ -50,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_repl()
     if command == "check":
         return _check_command(rest)
+    if command == "test":
+        return _test_command(rest)
+    if command == "init":
+        return _init_command(rest)
     if command == "run":
         return _run_command(rest)
     if command.endswith(".zw"):
@@ -80,6 +87,81 @@ def _read_source(path: str) -> str | None:
     return None
 
 
+def _test_command(rest: list[str]) -> int:
+    """Run every `*_test.zw` / `test_*.zw` file under a directory; exit 0 iff all pass."""
+    directory = rest[0] if rest else "."
+    root = Path(directory)
+    if not root.is_dir():
+        print(f"zwoz: not a directory: {directory}", file=sys.stderr)
+        return 66
+    files = sorted(
+        path
+        for path in root.rglob("*.zw")
+        if path.name.startswith("test_") or path.name.endswith("_test.zw")
+    )
+    if not files:
+        print(f"zwoz: no test files found in {directory}", file=sys.stderr)
+        return 66
+    failures = 0
+    for path in files:
+        source = _read_source(str(path))
+        if source is None:
+            print(f"FAIL {path}: cannot read file", file=sys.stdout)
+            failures += 1
+            continue
+        interpreter = Interpreter(source_dir=path.parent)
+        try:
+            interpreter.execute(parse(source))
+        except ExitSignal as signal:
+            if signal.code == 0:
+                print(f"PASS {path}")
+            else:
+                print(f"FAIL {path}: exited with code {signal.code}")
+                failures += 1
+        except ZwozError as exc:
+            print(f"FAIL {exc.format(path)}")
+            failures += 1
+        except RecursionError:
+            print(f"FAIL {path}: ZwozRuntimeError: stack overflow (recursion too deep)")
+            failures += 1
+        else:
+            print(f"PASS {path}")
+    print(f"{len(files) - failures}/{len(files)} tests passed")
+    return 0 if failures == 0 else 1
+
+
+_INIT_MAIN = '''// Welcome to Zwoz! Run this file with:  zwoz main.zw
+print("hello, world!");
+
+let name = "there";
+print("hello, $name!");
+
+fn fib(n: int) -> int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+print(fib(10));
+'''
+
+
+def _init_command(rest: list[str]) -> int:
+    """Scaffold a new project: `zwoz init [dir]` creates the dir (or cwd) with main.zw."""
+    target = Path(rest[0]) if rest else Path(".")
+    main_file = target / "main.zw"
+    if main_file.exists():
+        print(f"zwoz: {main_file} already exists", file=sys.stderr)
+        return 2
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        main_file.write_text(_INIT_MAIN, encoding="utf-8")
+    except OSError as exc:
+        print(f"zwoz: cannot create project: {exc.strerror or exc}", file=sys.stderr)
+        return 66
+    print(f"created {main_file}")
+    print(f"run it with: zwoz {main_file}")
+    return 0
+
+
 def _check_command(rest: list[str]) -> int:
     files, _ = _split_script_args(rest)
     if len(files) != 1:
@@ -107,7 +189,7 @@ def _run_command(rest: list[str]) -> int:
     source = _read_source(path)
     if source is None:
         return 66
-    interpreter = Interpreter(script_args=script_args)
+    interpreter = Interpreter(script_args=script_args, source_dir=Path(path).parent)
     try:
         interpreter.execute(parse(source))
     except ExitSignal as signal:

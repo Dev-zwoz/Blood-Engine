@@ -21,8 +21,10 @@ Grammar (see docs/grammar.md for the full EBNF):
 from __future__ import annotations
 
 from . import nodes
-from .errors import ParseError
+from .errors import LexError, ParseError
 from .lexer import Token, TokenType, tokenize
+
+import dataclasses
 
 
 def _describe(token: Token) -> str:
@@ -111,6 +113,19 @@ class Parser:
         token = self.current
         if token.type is TokenType.LET:
             return self._let_statement()
+        if token.type is TokenType.CONST:
+            return self._const_statement()
+        if token.type is TokenType.IMPORT:
+            return self._import_statement()
+        if token.type is TokenType.CLASS:
+            return self._class_statement()
+        if token.type is TokenType.TRY:
+            return self._try_statement()
+        if token.type is TokenType.THROW:
+            self._advance()
+            value = self._expression()
+            self._expect(TokenType.SEMICOLON, "expected ';' after throw value")
+            return nodes.Throw(value=value, **self._at_node(token))
         if token.type is TokenType.FN and self._peek().type is TokenType.IDENT:
             return self._fn_declaration()
         if token.type is TokenType.IF:
@@ -146,25 +161,121 @@ class Parser:
         self._expect(TokenType.SEMICOLON, "expected ';' after declaration")
         return nodes.Let(name=name.value, value=value, **self._at_node(token))
 
+    def _const_statement(self) -> nodes.ConstDecl:
+        token = self._advance()  # const
+        name = self._expect(TokenType.IDENT, "expected a constant name after 'const'")
+        self._expect(TokenType.ASSIGN, "expected '=' in constant declaration")
+        value = self._expression()
+        self._expect(TokenType.SEMICOLON, "expected ';' after declaration")
+        return nodes.ConstDecl(name=name.value, value=value, **self._at_node(token))
+
+    def _import_statement(self) -> nodes.Import:
+        token = self._advance()  # import
+        path_token = self._expect(TokenType.STRING, "expected a module path string after 'import'")
+        if not isinstance(path_token.value, str):
+            self._error("import path must be a plain string (no interpolation)", path_token)
+        alias = None
+        if self._match(TokenType.AS):
+            alias = self._expect(TokenType.IDENT, "expected a name after 'as'").value
+        self._expect(TokenType.SEMICOLON, "expected ';' after import")
+        if alias is None:
+            alias = _default_module_name(path_token.value)
+        return nodes.Import(path=path_token.value, alias=alias, **self._at_node(token))
+
+    def _class_statement(self) -> nodes.ClassDecl:
+        token = self._advance()  # class
+        name = self._expect(TokenType.IDENT, "expected a class name after 'class'")
+        superclass = None
+        if self._match(TokenType.EXTENDS):
+            superclass = self._postfix()
+        self._expect(TokenType.LBRACE, "expected '{' to start class body")
+        methods = []
+        while not self._check(TokenType.RBRACE):
+            if self._check(TokenType.EOF):
+                self._error("expected '}' to close class body; found end of input")
+            if self._match(TokenType.SEMICOLON):
+                continue
+            if not self._check(TokenType.FN):
+                self._error(
+                    f"expected a method ('fn ...') in class body; found {_describe(self.current)}"
+                )
+            methods.append(self._fn_declaration())
+        self._advance()  # }
+        self._optional_semicolon()
+        return nodes.ClassDecl(
+            name=name.value, superclass=superclass, methods=methods, **self._at_node(token)
+        )
+
+    def _try_statement(self) -> nodes.Try:
+        token = self._advance()  # try
+        body = self._block()
+        catch_name = None
+        catch_body = None
+        finally_body = None
+        if self._match(TokenType.CATCH):
+            if self._check(TokenType.IDENT):
+                catch_name = self._advance().value
+            catch_body = self._block()
+        if self._match(TokenType.FINALLY):
+            finally_body = self._block()
+        if catch_body is None and finally_body is None:
+            self._error("expected 'catch' or 'finally' after try block")
+        self._optional_semicolon()
+        return nodes.Try(
+            body=body,
+            catch_name=catch_name,
+            catch_body=catch_body,
+            finally_body=finally_body,
+            **self._at_node(token),
+        )
+
     def _fn_declaration(self) -> nodes.FnDecl:
         token = self._advance()  # fn
         name = self._expect(TokenType.IDENT, "expected a function name after 'fn'")
-        params = self._parameters()
+        params, param_types = self._parameters()
+        return_type = self._return_type()
         body = self._block()
         self._optional_semicolon()
-        return nodes.FnDecl(name=name.value, params=params, body=body, **self._at_node(token))
+        return nodes.FnDecl(
+            name=name.value,
+            params=params,
+            body=body,
+            param_types=param_types,
+            return_type=return_type,
+            **self._at_node(token),
+        )
 
-    def _parameters(self) -> list[str]:
+    def _parameters(self) -> tuple[list[str], list]:
         self._expect(TokenType.LPAREN, "expected '('")
         params: list[str] = []
+        param_types: list = []
         if not self._check(TokenType.RPAREN):
             while True:
                 param = self._expect(TokenType.IDENT, "expected a parameter name")
                 params.append(param.value)
+                param_types.append(self._optional_type_annotation())
                 if not self._match(TokenType.COMMA):
                     break
         self._expect(TokenType.RPAREN, "expected ')' after parameters")
-        return params
+        return params, param_types
+
+    def _optional_type_annotation(self):
+        if not self._match(TokenType.COLON):
+            return None
+        return self._type_name()
+
+    def _type_name(self) -> str:
+        token = self._expect(TokenType.IDENT, "expected a type name")
+        name = token.value
+        while self._match(TokenType.DOT):
+            part = self._expect(TokenType.IDENT, "expected a name after '.' in type")
+            name += "." + part.value
+        return name
+
+    def _return_type(self):
+        if not self._match(TokenType.ARROW):
+            return None
+        return self._type_name()
 
     def _if_statement(self) -> nodes.If:
         token = self._advance()  # if
@@ -224,7 +335,7 @@ class Parser:
         expr = self._expression()
         if self.current.type in _ASSIGN_OPS:
             op_token = self._advance()
-            if not isinstance(expr, (nodes.Variable, nodes.Index)):
+            if not isinstance(expr, (nodes.Variable, nodes.Index, nodes.Member)):
                 self._error("invalid assignment target", op_token)
             value = self._expression()
             self._expect(TokenType.SEMICOLON, "expected ';' after assignment")
@@ -240,7 +351,22 @@ class Parser:
 
     # -- expressions ----------------------------------------------------------
     def _expression(self) -> nodes.Node:
-        return self._or()
+        return self._ternary()
+
+    def _ternary(self) -> nodes.Node:
+        condition = self._or()
+        token = self._match(TokenType.QUESTION)
+        if token is not None:
+            then_expr = self._expression()
+            self._expect(TokenType.COLON, "expected ':' in conditional expression")
+            else_expr = self._expression()
+            return nodes.Ternary(
+                condition=condition,
+                then_expr=then_expr,
+                else_expr=else_expr,
+                **self._at_node(token),
+            )
+        return condition
 
     def _or(self) -> nodes.Node:
         left = self._and()
@@ -324,15 +450,34 @@ class Parser:
                 index = self._expression()
                 self._expect(TokenType.RBRACKET, "expected ']' after index")
                 expr = nodes.Index(obj=expr, index=index, **self._at_node(token))
+            elif self._match(TokenType.DOT):
+                member = self._expect(TokenType.IDENT, "expected a member name after '.'")
+                expr = nodes.Member(obj=expr, name=member.value, **self._at_node(token))
             else:
                 return expr
 
     def _primary(self) -> nodes.Node:
         token = self.current
 
-        if token.type in (TokenType.INT, TokenType.FLOAT, TokenType.STRING):
+        if token.type is TokenType.STRING:
+            self._advance()
+            if isinstance(token.value, list):
+                parts = []
+                for part in token.value:
+                    if part[0] == "lit":
+                        parts.append(nodes.Literal(value=part[1], **self._at_node(token)))
+                    else:
+                        parts.append(
+                            self._interpolation_expr(part[1], part[2], part[3])
+                        )
+                return nodes.StringInterp(parts=parts, **self._at_node(token))
+            return nodes.Literal(value=token.value, **self._at_node(token))
+        if token.type in (TokenType.INT, TokenType.FLOAT):
             self._advance()
             return nodes.Literal(value=token.value, **self._at_node(token))
+        if token.type is TokenType.SUPER:
+            self._advance()
+            return nodes.Super(**self._at_node(token))
         if token.type is TokenType.TRUE:
             self._advance()
             return nodes.Literal(value=True, **self._at_node(token))
@@ -355,23 +500,59 @@ class Parser:
             return self._dict_literal()
         if token.type is TokenType.FN:
             self._advance()
-            params = self._parameters()
+            params, param_types = self._parameters()
+            return_type = self._return_type()
             body = self._block()
-            return nodes.FuncExpr(params=params, body=body, **self._at_node(token))
+            return nodes.FuncExpr(
+                params=params,
+                body=body,
+                param_types=param_types,
+                return_type=return_type,
+                **self._at_node(token),
+            )
 
         self._error(f"expected an expression; found {_describe(token)}")
         raise AssertionError("unreachable")
 
-    def _list_literal(self) -> nodes.ListLit:
+    def _interpolation_expr(self, source: str, line: int, col: int) -> nodes.Node:
+        """Parse one `${...}` / `$name` snippet and shift its positions to the string."""
+        try:
+            sub = Parser(tokenize(source))
+            expr = sub._expression()
+            if not sub._check(TokenType.EOF):
+                sub._error("expected end of interpolation expression")
+        except LexError as exc:
+            raise ParseError(f"invalid string interpolation: {exc.message}", line, col) from exc
+        except ParseError as exc:
+            raise ParseError(exc.message, line, col, at_eof=exc.at_eof) from exc
+        _offset_positions(expr, line - 1, col - 1)
+        return expr
+
+    def _list_literal(self) -> nodes.Node:
         token = self._advance()  # [
-        items = []
-        if not self._check(TokenType.RBRACKET):
-            while True:
-                items.append(self._expression())
-                if not self._match(TokenType.COMMA):
-                    break
-                if self._check(TokenType.RBRACKET):
-                    break
+        if self._match(TokenType.RBRACKET):
+            return nodes.ListLit(items=[], **self._at_node(token))
+        first = self._expression()
+        if self._match(TokenType.FOR):
+            var = self._expect(TokenType.IDENT, "expected a loop variable after 'for'")
+            self._expect(TokenType.IN, "expected 'in' in comprehension")
+            iterable = self._expression()
+            condition = None
+            if self._match(TokenType.IF):
+                condition = self._expression()
+            self._expect(TokenType.RBRACKET, "expected ']' after comprehension")
+            return nodes.ListComp(
+                expr=first,
+                var=var.value,
+                iterable=iterable,
+                condition=condition,
+                **self._at_node(token),
+            )
+        items = [first]
+        while self._match(TokenType.COMMA):
+            if self._check(TokenType.RBRACKET):
+                break
+            items.append(self._expression())
         self._expect(TokenType.RBRACKET, "expected ']' after list elements")
         return nodes.ListLit(items=items, **self._at_node(token))
 
@@ -390,6 +571,45 @@ class Parser:
                     break
         self._expect(TokenType.RBRACE, "expected '}' after dictionary entries")
         return nodes.DictLit(pairs=pairs, **self._at_node(token))
+
+
+def _default_module_name(path: str) -> str:
+    stem = path.replace("\\", "/").rstrip("/").split("/")[-1]
+    if stem.endswith(".zw"):
+        stem = stem[:-3]
+    stem = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in stem)
+    if not stem:
+        stem = "module"
+    if stem[0].isdigit():
+        stem = "_" + stem
+    return stem
+
+
+def _offset_positions(node, line_delta: int, col_delta: int) -> None:
+    seen = set()
+
+    def visit(target):
+        if id(target) in seen or not dataclasses.is_dataclass(target):
+            return
+        seen.add(id(target))
+        first_line = target.line == 1
+        target.line += line_delta
+        if first_line:
+            target.col += col_delta
+        for field_info in dataclasses.fields(target):
+            value = getattr(target, field_info.name)
+            if isinstance(value, nodes.Node):
+                visit(value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, nodes.Node):
+                        visit(item)
+                    elif isinstance(item, tuple):
+                        for sub in item:
+                            if isinstance(sub, nodes.Node):
+                                visit(sub)
+
+    visit(node)
 
 
 def parse(source: str) -> nodes.Program:

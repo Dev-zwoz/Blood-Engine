@@ -70,6 +70,8 @@ class FnDecl(Node):
     name: str = ""
     params: list = field(default_factory=list)
     body: object = None  # Block
+    param_types: list = field(default_factory=list)  # list[str | None], parallel to params
+    return_type: str | None = None
 
 
 @dataclass
@@ -85,6 +87,38 @@ class Break(Node):
 @dataclass
 class Continue(Node):
     pass
+
+
+@dataclass
+class ConstDecl(Node):
+    name: str = ""
+    value: object = None  # expression node
+
+
+@dataclass
+class Import(Node):
+    path: str = ""  # literal module path / builtin module name
+    alias: str = ""  # bound name (parser fills the default from the path)
+
+
+@dataclass
+class Try(Node):
+    body: object = None  # Block
+    catch_name: str | None = None
+    catch_body: object = None  # Block | None
+    finally_body: object = None  # Block | None
+
+
+@dataclass
+class Throw(Node):
+    value: object = None  # expression node
+
+
+@dataclass
+class ClassDecl(Node):
+    name: str = ""
+    superclass: object = None  # expression node (e.g. Variable/Member) or None
+    methods: list = field(default_factory=list)  # list[FnDecl]
 
 
 # -- expressions --------------------------------------------------------------
@@ -145,3 +179,36 @@ class DictLit(Node):
 class FuncExpr(Node):
     params: list = field(default_factory=list)
     body: object = None  # Block
+    param_types: list = field(default_factory=list)  # list[str | None], parallel to params
+    return_type: str | None = None
+
+
+@dataclass
+class Member(Node):
+    obj: object = None
+    name: str = ""
+
+
+@dataclass
+class Super(Node):
+    pass
+
+
+@dataclass
+class Ternary(Node):
+    condition: object = None
+    then_expr: object = None
+    else_expr: object = None
+
+
+@dataclass
+class StringInterp(Node):
+    parts: list = field(default_factory=list)  # Literal nodes and expression nodes
+
+
+@dataclass
+class ListComp(Node):
+    expr: object = None
+    var: str = ""
+    iterable: object = None
+    condition: object = None  # expression node or None

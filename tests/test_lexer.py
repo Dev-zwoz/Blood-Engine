@@ -24,6 +24,35 @@ class LexerTest(unittest.TestCase):
         self.assertEqual(tokens[0].value, 1000.0)
         self.assertAlmostEqual(tokens[1].value, 0.025)
 
+    def test_new_keywords_and_punctuation(self):
+        tokens = tokenize("class extends import as try catch finally throw super const a.b a ? b x -> y")
+        self.assertEqual(
+            [t.type for t in tokens[:-1]],
+            [
+                TokenType.CLASS, TokenType.EXTENDS, TokenType.IMPORT, TokenType.AS,
+                TokenType.TRY, TokenType.CATCH, TokenType.FINALLY, TokenType.THROW,
+                TokenType.SUPER, TokenType.CONST, TokenType.IDENT, TokenType.DOT,
+                TokenType.IDENT, TokenType.IDENT, TokenType.QUESTION, TokenType.IDENT,
+                TokenType.IDENT, TokenType.ARROW, TokenType.IDENT,
+            ],
+        )
+
+    def test_string_interpolation_parts(self):
+        (token,) = tokenize('"hi $name ${x + 1} $$"')[:-1]
+        self.assertEqual(token.type, TokenType.STRING)
+        self.assertEqual(
+            token.value,
+            [
+                ("lit", "hi "),
+                ("expr", "name", 1, 6),
+                ("lit", " "),
+                ("expr", "x + 1", 1, 13),
+                ("lit", " $"),
+            ],
+        )
+        (plain,) = tokenize('"no interp $$"')[:-1]
+        self.assertEqual(plain.value, "no interp $")
+
     def test_keywords_vs_identifiers(self):
         tokens = tokenize("let letx fn iffy true false nil in")
         self.assertEqual(

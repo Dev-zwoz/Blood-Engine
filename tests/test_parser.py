@@ -6,6 +6,51 @@ from zwoz.parser import parse
 
 
 class ParserTest(unittest.TestCase):
+    def test_class_try_import_const_nodes(self):
+        program = parse("""
+            import "./a/b.zw" as ab;
+            const LIMIT = 10;
+            class Dog extends Animal { fn speak() { return super.speak(); } }
+            try { throw "x"; } catch e { print(e); } finally { print("f"); }
+        """)
+        imp, const_decl, klass, try_stmt = program.statements
+        self.assertIsInstance(imp, nodes.Import)
+        self.assertEqual((imp.path, imp.alias), ("./a/b.zw", "ab"))
+        self.assertIsInstance(const_decl, nodes.ConstDecl)
+        self.assertIsInstance(klass, nodes.ClassDecl)
+        self.assertEqual(klass.name, "Dog")
+        self.assertIsInstance(klass.superclass, nodes.Variable)
+        self.assertEqual(klass.methods[0].name, "speak")
+        self.assertIsInstance(try_stmt, nodes.Try)
+        self.assertEqual(try_stmt.catch_name, "e")
+        self.assertIsNotNone(try_stmt.finally_body)
+
+    def test_annotations_and_member_and_ternary(self):
+        program = parse('fn f(a: int) -> bool { return true; } let v = obj.x ? a.b : c;')
+        decl, let_stmt = program.statements
+        self.assertEqual(decl.param_types, ["int"])
+        self.assertEqual(decl.return_type, "bool")
+        self.assertIsInstance(let_stmt.value, nodes.Ternary)
+        self.assertIsInstance(let_stmt.value.condition, nodes.Member)
+
+    def test_import_default_alias(self):
+        program = parse('import "./lib/util-tools.zw";')
+        self.assertEqual(program.statements[0].alias, "util_tools")
+
+    def test_interpolation_parses_to_parts(self):
+        program = parse('print("a ${x + 1} b");')
+        interp = program.statements[0].expr.args[0]
+        self.assertIsInstance(interp, nodes.StringInterp)
+        self.assertEqual(len(interp.parts), 3)
+        self.assertIsInstance(interp.parts[1], nodes.Binary)
+
+    def test_list_comprehension_node(self):
+        program = parse("let xs = [v * 2 for v in ys if v > 0];")
+        comp = program.statements[0].value
+        self.assertIsInstance(comp, nodes.ListComp)
+        self.assertEqual(comp.var, "v")
+        self.assertIsNotNone(comp.condition)
+
     def test_multiplication_binds_tighter_than_addition(self):
         program = parse("1 + 2 * 3;")
         expr = program.statements[0].expr
